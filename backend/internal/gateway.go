@@ -1,0 +1,370 @@
+// 网关只允许三个 Responses 相关路径。外部客户的密钥、连接信息和上游账号选择头永远不直接透传。
+package station
+
+import (
+	"bytes"
+	"compress/gzip"
+	"compress/zlib"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/andybalholm/brotli"
+	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
+	"github.com/klauspost/compress/zstd"
+)
+
+type identity struct {
+	uid, key, rpm, limit, capacity, keyLimit int
+	multiplier                               int64
+}
+
+// identify 一次加载帐户、密钥和全局限制。只有客户密钥可调用，拒绝 rp- 或浏览器 Cookie。
+func (s *Server) identify(c *gin.Context) (identity, error) {
+	var k identity
+	scheme, v, ok := strings.Cut(c.GetHeader("Authorization"), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") || !strings.HasPrefix(v, "sk-ts-") {
+		return k, fail(401, "需要客户 API 密钥")
+	}
+	err := s.db.QueryRow(c, "SELECT u.id,k.id,u.rpm,u.concurrency,s.capacity,s.key_concurrency,g.multiplier FROM api_keys k JOIN users u ON u.id=k.uid JOIN pricing_groups g ON g.id=k.group_id CROSS JOIN settings s WHERE k.digest=$1 AND k.active AND NOT k.deleted AND NOT u.banned", s.digest("key", v)).Scan(&k.uid, &k.key, &k.rpm, &k.limit, &k.capacity, &k.keyLimit, &k.multiplier)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return k, fail(401, "密钥无效或已停用")
+	}
+	return k, err
+}
+
+// 每个请求在三个有序集合里占用相同的租约编号。脚本在 Redis 内原子完成检查和占位，
+// 过期时间大于请求的总超时，进程异常退出后无需人工归零；释放时只删除自己的编号。
+const acquireScript = `
+local now=tonumber(redis.call('TIME')[1])
+for i,k in ipairs(KEYS) do
+ redis.call('ZREMRANGEBYSCORE', k,'-inf',now)
+ if redis.call('ZCARD',k)>=tonumber(ARGV[i]) then return 0 end
+end
+for _,k in ipairs(KEYS) do
+ redis.call('ZADD',k,now+420,ARGV[4])
+ redis.call('EXPIRE',k,430)
+end
+return 1`
+
+// acquire 先取得租约再读取请求正文，防止大请求绕开并发限制。清理操作不能依赖已断开的客户端上下文。
+func (s *Server) acquire(ctx context.Context, k identity, id string) (func(), error) {
+	keys := []string{"ts:all", fmt.Sprintf("ts:uid:%d", k.uid), fmt.Sprintf("ts:key:%d", k.key)}
+	n, e := s.cache.Eval(ctx, acquireScript, keys, k.capacity, k.limit, k.keyLimit, id).Int()
+	if e != nil {
+		return nil, fail(503, "并发控制不可用")
+	}
+	if n != 1 {
+		return nil, fail(429, "并发已达上限")
+	}
+	return func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		pipe := s.cache.Pipeline()
+		for _, v := range keys {
+			pipe.ZRem(ctx, v, id)
+		}
+		pipe.Exec(ctx)
+	}, nil
+}
+
+// upstream 不复用外部请求头。RouterAPI 使用工作空间域名核对 Host，不能携带客户站点的 Origin。
+func (s *Server) upstream(ctx context.Context, path string, b []byte, session string) (*http.Response, error) {
+	method := "GET"
+	if b != nil {
+		method = "POST"
+	}
+	req, err := http.NewRequestWithContext(ctx, method, s.router+path, bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	if s.host != "" {
+		req.Host = s.host
+	}
+	req.Header.Set("Authorization", "Bearer "+s.key)
+	req.Header.Set("Content-Type", "application/json")
+	if session != "" {
+		req.Header.Set("Session-Id", session)
+	}
+	return s.http.Do(req)
+}
+
+// catalog 使用实际上游通过质检的模型集合，展示前还要与本地启用且已定价的型号求交集。
+func (s *Server) catalog(ctx context.Context) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	res, err := s.upstream(ctx, "/v1/models", nil, "")
+	if err != nil {
+		return nil, fail(502, "上游连接失败")
+	}
+	defer res.Body.Close()
+	var data struct{ Data []struct{ ID string } }
+	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&data) != nil {
+		return nil, fail(502, "无法获取上游目录")
+	}
+	ids := []string{}
+	for _, x := range data.Data {
+		ids = append(ids, x.ID)
+	}
+	return ids, nil
+}
+
+// decodeBody 压缩前后都限制为 16 MiB，防止极小压缩包占用过多内存。支持 Codex 发送的 zstd 数据。
+func decodeBody(c *gin.Context) (map[string]json.RawMessage, error) {
+	const max = 16 << 20
+	var reader io.Reader = http.MaxBytesReader(c.Writer, c.Request.Body, max)
+	switch strings.ToLower(c.GetHeader("Content-Encoding")) {
+	case "", "identity":
+	case "gzip", "deflate":
+		var z io.ReadCloser
+		var err error
+		if strings.EqualFold(c.GetHeader("Content-Encoding"), "gzip") {
+			z, err = gzip.NewReader(reader)
+		} else {
+			z, err = zlib.NewReader(reader)
+		}
+		if err != nil {
+			return nil, fail(400, "压缩数据无效")
+		}
+		defer z.Close()
+		reader = z
+	case "br":
+		reader = brotli.NewReader(reader)
+	case "zstd":
+		z, err := zstd.NewReader(reader, zstd.WithDecoderMaxMemory(32<<20), zstd.WithDecoderConcurrency(1))
+		if err != nil {
+			return nil, fail(400, "压缩数据无效")
+		}
+		defer z.Close()
+		reader = z
+	default:
+		return nil, fail(415, "不支持的压缩格式")
+	}
+	data, err := io.ReadAll(io.LimitReader(reader, max+1))
+	var large *http.MaxBytesError
+	if len(data) > max || errors.As(err, &large) {
+		return nil, fail(413, "请求超过 16 MiB")
+	}
+	var body map[string]json.RawMessage
+	if err != nil || json.Unmarshal(data, &body) != nil || body == nil {
+		return nil, fail(400, "请求格式无效")
+	}
+	return body, nil
+}
+
+func str(raw json.RawMessage) string { var v string; json.Unmarshal(raw, &v); return v }
+
+// checkItems 不开放共享账号下的文件、会话、向量库和任意历史条目读取。普通工具参数和消息原样保留。
+func checkItems(v any) bool {
+	switch item := v.(type) {
+	case []any:
+		for _, x := range item {
+			if !checkItems(x) {
+				return false
+			}
+		}
+	case map[string]any:
+		if item["type"] == "item_reference" || item["file_id"] != nil || item["vector_store_ids"] != nil {
+			return false
+		}
+		for _, x := range item {
+			if !checkItems(x) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// prepare 限制可计费功能，并为客户提供独立的缓存与前序响应命名空间。
+// 服务端托管工具可能单独扣费，因此只放行本地工具和不执行外部调用的定义。
+func (s *Server) prepare(c *gin.Context, k identity, b map[string]json.RawMessage, p price) (string, int, error) {
+	bad := fail(400, "请求包含未开放的能力或参数")
+	compact := strings.HasSuffix(c.Request.URL.Path, "/compact")
+	if compact && !p.Compact {
+		return "", 0, fail(400, "当前模型未开放 Compact")
+	}
+	if b["conversation"] != nil || b["prompt"] != nil || b["background"] != nil && string(b["background"]) != "false" || b["service_tier"] != nil && str(b["service_tier"]) != "default" && str(b["service_tier"]) != "auto" {
+		return "", 0, bad
+	}
+	if stream := string(b["stream"]); stream != "" && stream != "false" && (compact || stream != "true") {
+		return "", 0, bad
+	}
+	var input any
+	if b["input"] != nil && (json.Unmarshal(b["input"], &input) != nil || !checkItems(input)) {
+		return "", 0, bad
+	}
+	if raw := b["tools"]; raw != nil {
+		var tools []struct{ Type string }
+		if json.Unmarshal(raw, &tools) != nil {
+			return "", 0, bad
+		}
+		for _, t := range tools {
+			switch t.Type {
+			case "function", "custom", "local_shell":
+			default:
+				return "", 0, bad
+			}
+		}
+	}
+	if raw := b["previous_response_id"]; raw != nil && string(raw) != "null" {
+		var ok bool
+		err := s.db.QueryRow(c, "SELECT EXISTS(SELECT FROM response_bindings WHERE digest=$1 AND uid=$2 AND model=$3 AND created>now()-interval '30 days')", s.digest("response", str(raw)), k.uid, str(b["model"])).Scan(&ok)
+		if err != nil {
+			return "", 0, err
+		}
+		if !ok {
+			return "", 0, fail(409, "前序响应不可用，请开启新对话")
+		}
+	}
+	out := p.OutputLimit
+	if !compact {
+		if raw := b["max_output_tokens"]; raw != nil && (json.Unmarshal(raw, &out) != nil || out <= 0 || out > p.OutputLimit) {
+			return "", 0, fail(400, "超出最大输出限制")
+		}
+		b["max_output_tokens"] = json.RawMessage(strconv.Itoa(out))
+	}
+	ns := fmt.Sprintf("customer:%d", k.uid)
+	session := ""
+	for _, name := range []string{"session-id", "session_id", "x-session-id", "thread-id", "thread_id"} {
+		if x := c.GetHeader(name); x != "" {
+			session = s.digest(ns, x)
+			break
+		}
+	}
+	if raw := b["prompt_cache_key"]; raw != nil && string(raw) != "null" {
+		if str(raw) == "" {
+			return "", 0, bad
+		}
+		mapped := s.digest(ns, str(raw))
+		b["prompt_cache_key"], _ = json.Marshal(mapped)
+		if session == "" {
+			session = mapped
+		}
+	}
+	if session != "" && !compact && str(b["prompt_cache_key"]) == "" {
+		b["prompt_cache_key"], _ = json.Marshal(session)
+	}
+	if !compact {
+		b["safety_identifier"], _ = json.Marshal(s.digest("safety", ns))
+	}
+	return session, out, nil
+}
+
+// gateway 验证、限流和定价全部先于扣费。使用独立的结算上下文，保证客户端断开后仍能持久化待核状态。
+func (s *Server) gateway(c *gin.Context) error {
+	k, err := s.identify(c)
+	if err != nil {
+		return err
+	}
+	if err = s.allow(c, fmt.Sprintf("rpm:%d", k.uid), k.rpm, 60); err != nil {
+		return err
+	}
+	ctx := c.Request.Context()
+	if c.Request.Method == "GET" {
+		ids, e := s.catalog(ctx)
+		if e != nil {
+			return e
+		}
+		rows, e := s.rows(ctx, "SELECT m.model AS id,'model' AS object,'station' AS owned_by FROM models m JOIN channel_models cm USING(model) JOIN channels ch ON ch.id=cm.channel WHERE m.active AND ch.active AND m.model=ANY($1) AND EXISTS(SELECT FROM model_prices p WHERE p.model=m.model) ORDER BY m.model", ids)
+		if e != nil {
+			return e
+		}
+		c.JSON(200, gin.H{"object": "list", "data": rows})
+		return nil
+	}
+	// 频繁断流可能令上游发生费用却无法核实，五次异常后暂缓继续付费。已结清的请求不计入限制。
+	var suspicious bool
+	if err = s.db.QueryRow(ctx, "SELECT count(*)>=5 FROM requests WHERE uid=$1 AND state IN ('review','loss') AND created>now()-interval '10 minutes'", k.uid).Scan(&suspicious); err != nil {
+		return err
+	}
+	if suspicious {
+		c.Header("Retry-After", "600")
+		return fail(429, "近期未能核实的用量较多，请稍后再试")
+	}
+	id := "req_" + token(18)
+	c.Header("X-Request-Id", id)
+	release, err := s.acquire(ctx, k, id)
+	if err != nil {
+		return err
+	}
+	defer release()
+	body, err := decodeBody(c)
+	if err != nil {
+		return err
+	}
+	model := str(body["model"])
+	var p price
+	err = s.db.QueryRow(ctx, "SELECT "+priceCols+" FROM model_prices p JOIN models m ON m.model=p.model JOIN channel_models cm ON cm.model=m.model JOIN channels ch ON ch.id=cm.channel WHERE p.model=$1 AND m.active AND ch.active ORDER BY p.id DESC LIMIT 1", model).Scan(p.fields()...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fail(404, "模型未开放")
+	}
+	if err != nil {
+		return err
+	}
+	session, maxOut, err := s.prepare(c, k, body, p)
+	if err != nil {
+		return err
+	}
+	wire, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	path := c.Request.URL.Path
+	if err = s.reserve(ctx, k, id, model, path, p, maxOut); err != nil {
+		return err
+	}
+	start := time.Now()
+	result := outcome{status: 502}
+	defer func() {
+		result.elapsed = int(time.Since(start).Milliseconds())
+		if ctx.Err() != nil {
+			result.status = 499
+		}
+		settle, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := s.finish(settle, id, result, 0); err != nil {
+			log.Printf("结算待恢复 id=%s", id)
+		}
+	}()
+	// 不对 POST 发起任何业务重试。网络错误无法证明供应商没有执行推理。
+	res, err := s.upstream(ctx, path, wire, session)
+	if err != nil {
+		return fail(502, "上游响应超时或中断")
+	}
+	defer res.Body.Close()
+	result.upstream = res.Header.Get("X-Routerapi-Request-Id")
+	if res.StatusCode != 200 {
+		result.status = res.StatusCode
+		switch res.StatusCode {
+		case 400, 401, 403, 404, 413, 415, 429:
+			result.reject = true
+		case 409:
+			result.reject = res.Header.Get("X-Should-Retry") != "false"
+		}
+		if result.reject && res.StatusCode != 401 && res.StatusCode != 403 {
+			if v := res.Header.Get("Retry-After"); v != "" {
+				c.Header("Retry-After", v)
+			}
+			return fail(res.StatusCode, "请求被拒绝，请检查参数、会话或限速")
+		}
+		return fail(502, "上游暂时不可用")
+	}
+	if string(body["stream"]) == "true" {
+		return stream(c, res, &result)
+	}
+	b, err := io.ReadAll(io.LimitReader(res.Body, (64<<20)+1))
+	if err != nil || len(b) > 64<<20 || !inspect(b, &result, false) {
+		return fail(502, "上游响应无效")
+	}
+	c.Data(200, "application/json", b)
+	return nil
+}

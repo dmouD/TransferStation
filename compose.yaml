@@ -1,0 +1,67 @@
+# 单机 Linux 部署，复用现有 RouterAPI 和宿主机 Nginx。只将数据库发布到本机回环。
+# 使用 deploy/build.sh 先构建固定版本镜像，发布时保留上一版镜像以便回滚。
+name: transferstation
+services:
+  db:
+    image: postgres:18-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: station
+      POSTGRES_USER: station
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请填写 PostgreSQL 密码}
+    ports:
+      - "127.0.0.1:${PG_PORT:-15432}:5432"
+    volumes:
+      - station-db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "station", "-d", "station"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  cache:
+    image: redis:8-alpine@sha256:21090af93f8324db2f0f0f4f38a7c60369d47d917e000c3423d89d2ae2883537
+    restart: unless-stopped
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?请填写 Redis 密码}
+    # 短期租约不得因内存淘汰提前失效。密码通过标准输入交给 Redis，避免出现在进程命令行。
+    command: ["sh","-ec","printf 'requirepass %s\\n' \"$$REDISCLI_AUTH\" | exec redis-server - --maxmemory 192mb --maxmemory-policy noeviction --save ''"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-16379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  api:
+    image: ${STATION_IMAGE:-transferstation:1.0.0}
+    pull_policy: never
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 360s
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
+    environment:
+      PORT: ${API_PORT:-8210}
+      DATABASE_URL: postgres://station:${POSTGRES_PASSWORD}@127.0.0.1:${PG_PORT:-15432}/station?sslmode=disable
+      REDIS_URL: redis://:${REDIS_PASSWORD}@127.0.0.1:${REDIS_PORT:-16379}/0
+      APP_SECRET: ${APP_SECRET:?需要应用密钥}
+      ADMIN_TOTP_SECRET: ${ADMIN_TOTP_SECRET:?需要管理员动态码密钥}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?请配置站点源}
+      ROUTER_URL: ${ROUTER_URL:?请配置 RouterAPI 源}
+      ROUTER_HOST: ${ROUTER_HOST:-}
+      ROUTER_KEY: ${ROUTER_KEY:?请填写商业工作空间凭据}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      ALERT_EMAIL: ${ALERT_EMAIL:-}
+      LOCAL_MAIL: ${LOCAL_MAIL:-0}
+volumes:
+  station-db:

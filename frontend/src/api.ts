@@ -1,0 +1,86 @@
+/** 控制台共享接口与金额转换。只依赖同源 Cookie，浏览器存储中不保留客户密钥和登录态。 */
+export type Row = Record<string, string | number | boolean | null>;
+/** 后台表格每页最多 50 行，more 表示是否还有下一页。 */
+export interface Page {
+  items: Row[];
+  more: boolean;
+}
+/** 公开目录不含采购成本或上游凭据。 */
+export interface PublicInfo {
+  settings: {
+    service: string;
+    site: string;
+    registration: string;
+    purchase: string;
+    announcement: string;
+  };
+  prices: Row[];
+}
+/** 当前登录者和最近七个自然日的消费汇总，余额单位为微元。 */
+export interface Profile {
+  user: {
+    id: number;
+    admin: boolean;
+    email: string;
+    balance: number;
+    held: number;
+    low_balance: number;
+    rpm: number;
+    concurrency: number;
+  };
+  stats: {
+    day: string;
+    calls: number;
+    fee: number;
+    tokens: number;
+    cached: number;
+  }[];
+}
+/** 只有显式传入数据才执行写请求。禁止自动重放资金操作，失败由页面提示并重新读取权威数据。 */
+export async function api<T = Row>(
+  path: string,
+  body?: object,
+  signal?: AbortSignal,
+): Promise<T> {
+  const r = await fetch("/api/" + path, {
+    method: body ? "POST" : "GET",
+    headers: { "Content-Type": "application/json", "X-Station": "1" },
+    body: body ? JSON.stringify(body) : undefined,
+    signal,
+  });
+  const data = await r.json().catch(() => null);
+  if (!r.ok || !data) {
+    if (r.status === 401 && !path.startsWith("auth/") && path !== "me")
+      window.dispatchEvent(new Event("expired"));
+    throw new Error(data?.error?.message || "暂时无法连接服务");
+  }
+  return data;
+}
+/** 精确拆分十进制字符串，避免用浮点乘法换算人民币。只接受后端可精确往返的整数微元。 */
+export function micros(value: unknown): number {
+  const str = String(value ?? "").trim();
+  if (!/^-?\d{1,10}(\.\d{1,6})?$/.test(str))
+    throw new Error("金额最多保留六位小数");
+  const [n, d = ""] = str.replace("-", "").split(".");
+  const result = Number(n + d.padEnd(6, "0")) * (str.startsWith("-") ? -1 : 1);
+  if (!Number.isSafeInteger(result)) throw new Error("金额超出范围");
+  return result;
+}
+/** 表单编辑沿用原微元精度，零值保留两位。 */
+export function decimal(value: unknown) {
+  const n = BigInt(String(value ?? 0)),
+    abs = n < 0n ? -n : n;
+  const fraction = String(abs % 1000000n)
+    .padStart(6, "0")
+    .replace(/0+$/, "")
+    .padEnd(2, "0");
+  return (n < 0n ? "-" : "") + String(abs / 1000000n) + "." + fraction;
+}
+/** 仅展示金额时添加人民币符号。 */
+export const money = (n: unknown) => "¥" + decimal(n);
+/** 模型首发倍率为 1，预留额按全窗口输入加最大输出计算，向上取整到微元。 */
+export const hold = (p: Row) =>
+  (BigInt(String(p.input)) * BigInt(String(p.context_limit)) +
+    BigInt(String(p.output)) * BigInt(String(p.output_limit)) +
+    999999n) /
+  1000000n;

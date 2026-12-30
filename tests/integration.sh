@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# 创建临时数据库、独立 Redis 和一次性测试凭据。无需当前目录的 .env，不连接真实 RouterAPI。
+# 运行前安装 Go 与 Docker，浏览器模式额外需要 Python 3、Chrome 和 frontend 中 npm ci 安装的依赖。
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+pg="" cache="" app="" mock="" web=""
+cleanup(){
+    # 只回收本轮记录的子进程和临时容器，不停止其他项目或沿用现有卷。
+    for pid in "$web" "$app" "$mock"; do
+        if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
+    done
+    for id in "$pg" "$cache"; do
+        if [[ -n "$id" ]]; then docker rm -f "$id" >/dev/null || true; fi
+    done
+    rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+pw=$(openssl rand -hex 24)
+pg=$(docker run --rm -d -e POSTGRES_PASSWORD="$pw" -p 127.0.0.1::5432 postgres:18-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5)
+cache=$(docker run --rm -d -p 127.0.0.1::6379 redis:8-alpine@sha256:21090af93f8324db2f0f0f4f38a7c60369d47d917e000c3423d89d2ae2883537)
+for i in {1..60}; do
+    if docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
+    sleep 0.5
+done
+export TS_TEST_PG="postgres://postgres:$pw@$(docker port "$pg" 5432)/postgres?sslmode=disable"
+redis="redis://$(docker port "$cache" 6379)"
+export TS_TEST_REDIS="$redis/2"
+case "${1:-go}" in
+  go) (cd backend && go test -count=1 -race -timeout=3m ./...) ;;
+  soak) (cd backend && TS_SOAK="${TS_SOAK:-30m}" go test -count=1 -timeout=40m -run '^TestSoak$' -v ./internal) ;;
+  browser|demo)
+    # 禁止使用继承的管理员、邮件配置和真实上游地址。端口已占用时必须退出，避免连到现有服务。
+    export TS_API_PORT=18210 TS_WEB_PORT=15321 TS_MOCK_PORT=18324
+    export PORT="$TS_API_PORT" PUBLIC_ORIGIN="http://127.0.0.1:$TS_WEB_PORT" LOCAL_MAIL=1
+    export DATABASE_URL="$TS_TEST_PG" REDIS_URL="$redis/3" APP_SECRET="$(openssl rand -hex 32)"
+    export ADMIN_EMAIL=admin@example.test ADMIN_PASSWORD="$(openssl rand -hex 16)" ADMIN_TOTP_SECRET="$(openssl rand 20 | base32)"
+    export ROUTER_HOST="" ROUTER_KEY=rp-mock ROUTER_URL="http://127.0.0.1:$TS_MOCK_PORT" ALERT_EMAIL=""
+    (cd backend && go build -o "$tmp/station" ./cmd)
+    "$tmp/station" admin
+    "$tmp/station" & app=$!
+    python3 tests/mock.py & mock=$!
+    cd frontend
+    npm run build
+    node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port "$TS_WEB_PORT" --strictPort & web=$!
+    for i in {1..30}; do
+        sleep 0.4
+        for pid in "$web" "$app" "$mock"; do kill -0 "$pid"; done
+        if curl -fs "$PUBLIC_ORIGIN/api/public" >/dev/null; then break; fi
+    done
+    curl -fsS "$PUBLIC_ORIGIN/api/public" >/dev/null
+    if [[ "$1" == demo ]]; then
+        # 仅临时演示库预置模拟价格，绝不在正常迁移中写入虚构业务数据或默认管理员。
+        docker exec -i "$pg" psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+UPDATE settings SET registration='open',purchase='本地演示环境。使用测试管理员确认一笔模拟收款后生成兑换码。';
+INSERT INTO models VALUES('ts-demo',true);
+INSERT INTO channel_models VALUES('router','ts-demo');
+INSERT INTO model_prices(model,input,cached,output,buy_input,buy_cached,buy_output,currency,fx,context_limit,output_limit,compact)
+VALUES('ts-demo',1000000,250000,2000000,600000,150000,1000000,'CNY',1000000,20000,4000,true);
+SQL
+        # 终端和日志不显示密码与种子。把一次性演示环境账号写入权限 0600 的临时文件。
+        (umask 077; printf '邮箱 %s\n密码 %s\n验证器 Base32 密钥 %s\n' "$ADMIN_EMAIL" "$ADMIN_PASSWORD" "$ADMIN_TOTP_SECRET" > "$tmp/admin.txt")
+        echo "打开 $PUBLIC_ORIGIN ，本机临时管理员信息保存在 $tmp/admin.txt"
+        echo "按 Ctrl+C 停止演示并清理本轮数据。"
+        wait -n "$app" "$mock" "$web"
+    else
+        TS_BROWSER_TEST=1 npm test
+    fi
+    ;;
+  *) echo "用法：tests/integration.sh [go|soak|browser|demo]" >&2; exit 2 ;;
+esac

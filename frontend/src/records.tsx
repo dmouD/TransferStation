@@ -1,0 +1,510 @@
+/** 客户与管理视图共用分页组件。每次切换视图清除旧结果，服务端负责租户隔离和管理鉴权。 */
+import { useEffect, useState, type ReactNode } from "react";
+import { App, Button, Input, Spin } from "antd";
+import { ChevronLeft, ChevronRight, Plus, RefreshCw } from "lucide-react";
+import { api, decimal, money, type Page, type Row } from "./api";
+import { CSVImport, reconciliation } from "./reconcile";
+import { CopyButton } from "./common";
+import {
+  createKey,
+  issue,
+  modelEditor,
+  settingsEditor,
+  type Action,
+} from "./forms";
+
+const labels: Record<string, string> = {
+  refunds: "已退款",
+  token_delta: "Token 差额",
+  id: "编号",
+  uid: "用户 ID",
+  name: "名称",
+  prefix: "密钥前缀",
+  quota: "消费上限",
+  spent: "累计消费",
+  held: "冻结金额",
+  active: "启用",
+  created: "创建时间",
+  last_used: "最后使用",
+  kind: "类型",
+  amount: "变动金额",
+  balance: "余额",
+  reference: "关联编号",
+  reason: "说明",
+  model: "模型",
+  key_id: "密钥 ID",
+  state: "结算状态",
+  status: "状态码",
+  input: "输入",
+  cached: "缓存",
+  output: "输出",
+  fee: "消费金额",
+  elapsed: "耗时 / ms",
+  redeemed: "兑换时间",
+  email: "邮箱",
+  admin: "管理员",
+  banned: "已封禁",
+  concurrency: "并发上限",
+  rpm: "每分钟请求",
+  deleted: "已删除",
+  price_id: "价格版本",
+  multiplier: "倍率万分比",
+  endpoint: "端点",
+  upstream_id: "上游请求编号",
+  cost: "估算成本",
+  frozen: "预留金额",
+  void: "已作废",
+  buy_input: "采购输入",
+  buy_cached: "采购缓存",
+  buy_output: "采购输出",
+  currency: "采购币种",
+  fx: "折算汇率",
+  context_limit: "上下文上限",
+  output_limit: "输出上限",
+  compact: "支持压缩",
+  actor: "管理员",
+  action: "操作",
+  target: "对象",
+  registration: "注册方式",
+  announcement: "公告",
+  purchase: "购买与联系",
+  site: "站点名",
+  capacity: "全站并发",
+  key_limit: "密钥数量",
+  key_concurrency: "密钥并发",
+  alert_count: "告警阈值",
+  ip: "IP 地址",
+  day: "账期",
+  actual: "实付成本",
+  tokens: "结算 Token",
+  router_tokens: "RouterAPI Token",
+  margin: "毛利",
+  note: "备注",
+};
+const states: Record<string, string> = {
+  hold: "预留",
+  settled: "已结算",
+  pending: "处理中",
+  review: "待核",
+  released: "已释放",
+  loss: "平台损耗",
+  redeem: "兑换充值",
+  adjust: "余额调整",
+  refund: "退款",
+  open: "开放",
+  invite: "邀请制",
+  closed: "关闭",
+};
+const moneyColumns = [
+  "refunds",
+  "amount",
+  "balance",
+  "held",
+  "fee",
+  "cost",
+  "spent",
+  "quota",
+  "frozen",
+  "margin",
+  "actual",
+  "low_balance",
+];
+
+/** 表格中的预测成本、未知用量与真实零值分开显示，时间统一按上海时区展示。 */
+function cell(key: string, value: Row[string], table: string) {
+  if (value == null || value === "") return "—";
+  if (typeof value === "boolean")
+    return (
+      <span className={value ? "on" : "muted"}>{value ? "是" : "否"}</span>
+    );
+  if (["kind", "state", "registration"].includes(key))
+    return (
+      <span className={"badge " + String(value)}>{states[value] || value}</span>
+    );
+  if (["created", "redeemed", "last_used"].includes(key))
+    return new Date(value).toLocaleString("zh-CN", {
+      timeZone: "Asia/Shanghai",
+      hour12: false,
+    });
+  if (key === "day")
+    return new Date(value).toLocaleDateString("sv-SE", {
+      timeZone: "Asia/Shanghai",
+    });
+  if (key === "quota" && value === 0) return "不限";
+  if (moneyColumns.includes(key)) return money(value);
+  if (
+    ["versions", "prices"].includes(table) &&
+    [
+      "input",
+      "cached",
+      "output",
+      "fx",
+      "buy_input",
+      "buy_output",
+      "buy_cached",
+    ].includes(key)
+  )
+    return decimal(value);
+  if (typeof value === "string" && value.length > 21 && key !== "email")
+    return (
+      <span className="clip" title={value}>
+        {value.slice(0, 15)}…<CopyButton text={value} />
+      </span>
+    );
+  return value;
+}
+
+/** 列表级操作入口。按天核账的 Token 从 RouterAPI 导出汇总，供应商实际成本单独填写。 */
+function tools(table: string, admin: boolean): Action[] {
+  if (!admin) return table === "keys" ? [createKey] : [];
+  switch (table) {
+    case "codes":
+      return [issue];
+    case "prices":
+      return [modelEditor()];
+    case "invites":
+      return [
+        {
+          title: "邀请用户",
+          path: "admin/invite",
+          extra: { active: true },
+          fields: [["email", "邮箱"]],
+        },
+      ];
+    case "blocked":
+      return [
+        {
+          title: "限制 IP",
+          path: "admin/block",
+          extra: { active: true },
+          fields: [["ip", "IP 地址"]],
+        },
+      ];
+    case "reconcile":
+      return [reconciliation()];
+    default:
+      return [];
+  }
+}
+
+/** 行操作显式绑定原编号。与资金相关的确认对话框回显用户、金额或关联请求，避免误操作。 */
+function actions(table: string, admin: boolean, r: Row): Action[] {
+  const id = r.id,
+    extra = { id };
+  if (!admin) {
+    if (table !== "keys") return [];
+    const key = { ...extra, quota: r.quota, active: r.active };
+    return [
+      {
+        title: "改限额",
+        path: "account/key",
+        initial: r,
+        extra: key,
+        fields: [["quota", "消费上限（元，0 为不限）", "money"]],
+      },
+      {
+        title: r.active ? "禁用" : "启用",
+        path: "account/key",
+        description: String(r.name),
+        extra: { ...key, active: !r.active },
+        fields: [],
+      },
+      {
+        title: "删除",
+        path: "account/key",
+        description: "删除后无法再次使用 " + r.name,
+        extra: { ...key, deleted: true },
+        fields: [],
+        danger: true,
+      },
+    ];
+  }
+  switch (table) {
+    case "users":
+      return [
+        {
+          title: "管理用户",
+          description: String(r.email),
+          path: "admin/user",
+          initial: r,
+          extra,
+          fields: [
+            ["banned", "封禁用户", "bool"],
+            ["concurrency", "最大并发", "int"],
+            ["rpm", "每分钟请求上限", "int"],
+          ],
+        },
+        {
+          title: "调整余额",
+          description: r.email + " · 当前余额 " + money(r.balance),
+          path: "admin/adjust",
+          extra,
+          danger: true,
+          fields: [
+            ["amount", "变动金额（元，负值扣减）", "money"],
+            ["reference", "唯一业务号"],
+            ["reason", "调整原因"],
+          ],
+        },
+      ];
+    case "requests":
+      return r.state === "settled" && Number(r.fee) > 0
+        ? [
+            {
+              title: "退款",
+              path: "admin/refund",
+              description:
+                "将 " +
+                money(r.fee) +
+                " 退给用户 " +
+                r.uid +
+                "，原请求 " +
+                r.id,
+              extra: { id: r.uid, reference: r.id, amount: r.fee },
+              fields: [["reason", "退款原因"]],
+            },
+          ]
+        : [];
+    case "review":
+      return r.state === "review"
+        ? [
+            {
+              title: "按实结算",
+              path: "admin/resolve",
+              description: "仅填写供应商已核实用量，输入包含缓存。请求 " + id,
+              extra: { reference: id },
+              fields: [
+                ["input", "输入 Token", "int"],
+                ["cached", "缓存 Token", "int"],
+                ["output", "输出 Token", "int"],
+              ],
+            },
+            {
+              title: "释放",
+              path: "admin/resolve",
+              description: "确认本次未发生费用，退还冻结的 " + money(r.frozen),
+              extra: { reference: id, release: true },
+              fields: [],
+            },
+          ]
+        : [];
+    case "codes":
+      return !r.void && !r.uid
+        ? [
+            {
+              title: "作废",
+              path: "admin/void",
+              danger: true,
+              description: "作废未兑换的第 " + id + " 号码",
+              extra,
+              fields: [],
+            },
+          ]
+        : [];
+    case "prices":
+      return [modelEditor(r)];
+    case "settings":
+      return [settingsEditor(r)];
+    case "invites":
+      return [
+        {
+          title: "取消邀请",
+          path: "admin/invite",
+          extra: { email: r.email, active: false },
+          fields: [],
+        },
+      ];
+    case "blocked":
+      return [
+        {
+          title: "解除限制",
+          path: "admin/block",
+          extra: { ip: r.ip, active: false },
+          fields: [],
+        },
+      ];
+    case "channel":
+      return [
+        {
+          title: r.active ? "暂停服务" : "恢复服务",
+          path: "admin/channel",
+          description: "变更所有模型的新请求接入状态。",
+          extra: { active: !r.active },
+          fields: [],
+        },
+      ];
+    default:
+      return [];
+  }
+}
+
+/** Records 在组件卸载时取消旧查询，禁止较慢的上一页请求覆盖当前页。 */
+export function Records({
+  table,
+  admin,
+  edit,
+  revision,
+  heading,
+}: {
+  table: string;
+  admin: boolean;
+  edit: (a: Action) => void;
+  revision: number;
+  heading?: ReactNode;
+}) {
+  const [page, setPage] = useState(1),
+    [query, setQuery] = useState(""),
+    [data, setData] = useState<Page>(),
+    [tick, setTick] = useState(0),
+    [busy, setBusy] = useState(true);
+  const { message, modal } = App.useApp();
+  useEffect(() => {
+    const controller = new AbortController();
+    setBusy(true);
+    api<Page>(
+      (admin ? "admin/" : "") +
+        "data/" +
+        table +
+        "?page=" +
+        page +
+        "&q=" +
+        encodeURIComponent(query),
+      undefined,
+      controller.signal,
+    )
+      .then(setData)
+      .catch((e) => {
+        if (!controller.signal.aborted) message.error(e.message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setBusy(false);
+      });
+    return () => controller.abort();
+  }, [page, query, table, admin, revision, tick, message]);
+  const rows = data?.items || [],
+    cols = Object.keys(rows[0] || {}),
+    hasActions = rows.some((r) => actions(table, admin, r).length);
+  async function check() {
+    try {
+      const x = await api<{ models: string[] }>("admin/health", {});
+      modal.info({
+        title: "上游连接成功",
+        content: x.models.join("、") || "暂无可用模型",
+      });
+    } catch (e) {
+      message.error((e as Error).message);
+    }
+  }
+  const single = ["settings", "channel"].includes(table);
+  return (
+    <section className="panel">
+      {heading}
+      <div className="toolbar">
+        {!single && (
+          <Input.Search
+            allowClear
+            placeholder="搜索当前记录"
+            onSearch={(s) => {
+              setQuery(s);
+              setPage(1);
+            }}
+          />
+        )}
+        <Button
+          aria-label="刷新数据"
+          icon={<RefreshCw size={15} />}
+          onClick={() => setTick(tick + 1)}
+        />
+        {table === "reconcile" && <CSVImport edit={edit} />}
+        {table === "channel" && <Button onClick={check}>测试上游连接</Button>}
+        {tools(table, admin).map((a) => (
+          <Button
+            icon={<Plus size={15} />}
+            type="primary"
+            key={a.title}
+            onClick={() => edit(a)}
+          >
+            {a.title}
+          </Button>
+        ))}
+      </div>
+      <Spin spinning={busy}>
+        {!rows.length ? (
+          <div className="empty">{busy ? "查询中…" : "暂无记录"}</div>
+        ) : single ? (
+          <>
+            <dl>
+              {cols
+                .filter((c) => c !== "id" || table === "channel")
+                .map((c) => (
+                  <div key={c}>
+                    <dt>{labels[c]}</dt>
+                    <dd>{String(rows[0][c] || "—")}</dd>
+                  </div>
+                ))}
+            </dl>
+            {actions(table, admin, rows[0]).map((a) => (
+              <Button key={a.title} type="primary" onClick={() => edit(a)}>
+                {a.title}
+              </Button>
+            ))}
+          </>
+        ) : (
+          <div className="tableWrap">
+            <table>
+              <thead>
+                <tr>
+                  {cols.map((c) => (
+                    <th key={c}>{labels[c] || c}</th>
+                  ))}
+                  {hasActions && <th className="sticky">操作</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r, i) => (
+                  <tr key={i}>
+                    {cols.map((c) => (
+                      <td key={c}>{cell(c, r[c], table)}</td>
+                    ))}
+                    {hasActions && (
+                      <td className="sticky">
+                        {actions(table, admin, r).map((a) => (
+                          <Button
+                            key={a.title}
+                            type="link"
+                            size="small"
+                            danger={a.danger}
+                            onClick={() => edit(a)}
+                          >
+                            {a.title}
+                          </Button>
+                        ))}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Spin>
+      {!single && (
+        <div className="pager">
+          <Button
+            aria-label="上一页"
+            disabled={page <= 1}
+            onClick={() => setPage(page - 1)}
+            icon={<ChevronLeft size={15} />}
+          />
+          第 {page} 页
+          <Button
+            aria-label="下一页"
+            disabled={!data?.more}
+            onClick={() => setPage(page + 1)}
+            icon={<ChevronRight size={15} />}
+          />
+        </div>
+      )}
+    </section>
+  );
+}
