@@ -508,6 +508,12 @@ function RouteEditor({
             这是池内最后一条启用的线路。停用后此池无法发起新请求。
           </div>
         )}
+        {provider && provider !== "station" && (route || takeover) && (
+          <p>
+            如果商家失去某个型号的全部授权线路，或可用的 Compact
+            能力发生变化，该型号待审和待生效的报价需重新提交。
+          </p>
+        )}
         {problem && (
           <div className="routeProblem" role="alert">
             {problem}

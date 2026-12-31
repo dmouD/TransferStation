@@ -20,6 +20,9 @@ import {
 import zhCN from "antd/locale/zh_CN";
 import {
   ArrowUpRight,
+  Bell,
+  BadgeCheck,
+  Building2,
   ChartPie,
   SquareTerminal,
   Store,
@@ -63,6 +66,7 @@ import {
 } from "./api";
 import type { prepareAccount } from "./accountSession";
 import { AccountLoading, deferredView } from "./deferred";
+import { useAlertBadge } from "./alertBadge";
 import { useTheme } from "./theme";
 import { Brand, ThemeButton, CopyButton, Stat } from "./common";
 import { createKey, Editor, type Action } from "./forms";
@@ -90,6 +94,14 @@ const Market = deferredView(
   async () => (await import("./market")).Market,
   () => <PageLoading label="商家" />,
 );
+const MerchantHub = deferredView(
+  async () => (await import("./merchantHub")).MerchantHub,
+  () => <PageLoading label="商家工作区" />,
+);
+const PriceAlerts = deferredView(
+  async () => (await import("./priceAlerts")).PriceAlerts,
+  () => <PageLoading label="低价提醒" />,
+);
 const AdminRoutes = deferredView(
   async () => (await import("./adminRoutes")).AdminRoutes,
   () => <PageLoading label="上游调度" />,
@@ -106,6 +118,8 @@ const Guide = deferredView(
 /** 只为实际指向的菜单项加载代码。预热阶段不挂载组件，也不会发送接口请求。 */
 function warmPage(path: string) {
   if (path === "providers") Market.preload();
+  else if (path === "merchant" || path === "merchants") MerchantHub.preload();
+  else if (path === "alerts") PriceAlerts.preload();
   else if (path === "playground") Playground.preload();
   else if (path === "usage") UsageReport.preload();
   else if (path === "routes") AdminRoutes.preload();
@@ -129,6 +143,7 @@ const customer: Nav[] = [
   ["overview", "控制台", LayoutDashboard, "个人工作区"],
   ["keys", "API 密钥", KeyRound],
   ["providers", "商家市场", Store],
+  ["alerts", "低价提醒", Bell],
   ["topups", "充值中心", Wallet],
   ["playground", "在线试调", SquareTerminal],
   ["usage", "用量分析", ChartPie, "用量与账单"],
@@ -136,6 +151,7 @@ const customer: Nav[] = [
   ["ledger", "账单中心", Receipt],
   ["models", "模型价格", Coins, "接入与设置"],
   ["docs", "接入指南", BookOpen],
+  ["merchant", "商家中心", Building2],
   ["profile", "个人设置", UserRound],
 ];
 const operations: Nav[] = [
@@ -145,6 +161,7 @@ const operations: Nav[] = [
   ["codes", "兑换码管理", Ticket],
   ["prices", "模型管理", SlidersHorizontal, "模型与渠道"],
   ["providers", "商家管理", Store],
+  ["merchants", "商家审核", BadgeCheck],
   ["routes", "上游调度", Route],
   ["versions", "价格历史", History],
   ["channel", "上游渠道", Network],
@@ -385,6 +402,16 @@ function Dashboard({
     [drawer, open] = useState(false),
     [collapsed, collapse] = useState(false),
     [revision, bump] = useState(0);
+  // 浏览器后退或切换工作区时关闭运营采购和商家表单，避免离页后继续展示旧成本。
+  // 一次性密钥、兑换码等结果不在此处清空，仍由原流程负责交付。
+  useLayoutEffect(() => {
+    edit((current) =>
+      current &&
+      ["admin/price", "admin/offer", "admin/provider"].includes(current.path)
+        ? undefined
+        : current,
+    );
+  }, [route]);
   const admin = route.startsWith("admin/") && profile.user.admin,
     items = admin ? operations : customer;
   const [view, query] = route.split("?", 2);
@@ -423,6 +450,10 @@ function Dashboard({
     void update();
   };
   const { user } = profile;
+  const [unreadAlerts, setAlertStatus] = useAlertBadge(
+    user,
+    !admin && table !== "alerts",
+  );
   const nav = (
     <div className="sidebar">
       <div className="railHead">
@@ -558,6 +589,16 @@ function Dashboard({
             <span key={route}>{title}</span>
           </h2>
           <div className="actions">
+            {!admin && table !== "alerts" && unreadAlerts && (
+              <Button
+                type="text"
+                className="unreadBell"
+                href="#alerts"
+                aria-label="查看未读低价提醒"
+                title="有未读低价提醒"
+                icon={<Bell size={17} />}
+              />
+            )}
             <Button
               type="text"
               aria-label="刷新工作区"
@@ -598,6 +639,14 @@ function Dashboard({
               requested={params.get("model") || ""}
               requestedProtocol={params.get("protocol") || ""}
             />
+          ) : table === "merchant" || table === "merchants" ? (
+            <MerchantHub
+              key={revision}
+              admin={admin}
+              listings={params.get("tab") === "listings"}
+            />
+          ) : table === "alerts" ? (
+            <PriceAlerts key={revision} onStatus={setAlertStatus} />
           ) : table === "playground" ? (
             <Playground
               prices={info.prices}

@@ -20,7 +20,7 @@ function providerEditor(ids: string[], v?: Provider): Action {
     title: v ? "编辑商家" : "登记商家",
     path: "admin/provider",
     description: v
-      ? `商家编号 ${v.id}。暂停后保留订阅关系，恢复时已有订阅继续生效。`
+      ? `商家编号 ${v.id}。暂停会停止销售并保留已有订阅，恢复后订阅继续生效。${v.managed ? "待审和待生效的报价将失效，需要商家重新提交。" : ""}`
       : "请确认该编号下的所有线路均已获准商用，且只归属于这家商家。",
     fields: [
       ...identity,
@@ -44,11 +44,18 @@ export function AdminMarket({ data, edit }: { data: MarketData; edit: Edit }) {
     (id) => !data.providers.some((v) => v.id === id),
   );
   const offers = data.offers.filter((p) => !filter || p.provider === filter);
+  const managed = new Map(
+    data.providers
+      .filter((v) => v.managed)
+      .map((v) => [v.id, v.application_id]),
+  );
   // 切离运营端时中止查询，避免在客户工作区显示内部工作空间的模型清单。
   const pending = useRef<AbortController | null>(null);
+  const directory = useRef<ReturnType<typeof modal.info> | null>(null);
   useEffect(
     () => () => {
       pending.current?.abort();
+      directory.current?.destroy();
     },
     [],
   );
@@ -66,7 +73,8 @@ export function AdminMarket({ data, edit }: { data: MarketData; edit: Edit }) {
         controller.signal,
       );
       if (controller.signal.aborted) return;
-      modal.info({
+      directory.current?.destroy();
+      directory.current = modal.info({
         title: v.name + " · 上游可用模型",
         content:
           result.models.join("、") ||
@@ -87,7 +95,8 @@ export function AdminMarket({ data, edit }: { data: MarketData; edit: Edit }) {
             <h3>商家与订阅</h3>
             <p>
               先在<a href="#admin/routes">上游调度</a>
-              配置商家专用线路，再按同一编号登记商家并发布报价。
+              配置商家专用线路，再到<a href="#admin/merchants">商家审核</a>
+              绑定申请人，或由运营直接登记未入驻的商家。
             </p>
           </div>
           <Button
@@ -162,13 +171,19 @@ export function AdminMarket({ data, edit }: { data: MarketData; edit: Edit }) {
                     >
                       核对目录
                     </Button>
-                    <Button
-                      icon={<Tags size={15} />}
-                      disabled={!models.length || !v.configured}
-                      onClick={() => edit(offerEditor(v.id, models))}
-                    >
-                      新增报价
-                    </Button>
+                    {v.managed ? (
+                      <Button href="#admin/merchants?tab=listings">
+                        审核报价
+                      </Button>
+                    ) : (
+                      <Button
+                        icon={<Tags size={15} />}
+                        disabled={!models.length || !v.configured}
+                        onClick={() => edit(offerEditor(v.id, models))}
+                      >
+                        新增报价
+                      </Button>
+                    )}
                   </div>
                 </article>
               );
@@ -234,18 +249,35 @@ export function AdminMarket({ data, edit }: { data: MarketData; edit: Edit }) {
                     <td data-label="缓存">{money(p.cached)}</td>
                     <td data-label="输出">{money(p.output)}</td>
                     <td data-label="销售状态">
-                      {p.available
-                        ? "在售"
-                        : !p.offered
-                          ? "已下架"
-                          : "暂不可用"}
+                      {p.relist_required && managed.has(p.provider)
+                        ? p.available
+                          ? "在售 · 调价需重新上架"
+                          : "需重新上架"
+                        : p.available
+                          ? "在售"
+                          : !p.offered
+                            ? "已下架"
+                            : "暂不可用"}
                     </td>
                     <td>
                       <Button
                         size="small"
-                        onClick={() => edit(offerEditor(p.provider, [], p))}
+                        disabled={
+                          managed.has(p.provider) && !managed.get(p.provider)
+                        }
+                        onClick={() =>
+                          edit(
+                            offerEditor(
+                              p.provider,
+                              [],
+                              p,
+                              managed.has(p.provider),
+                              managed.get(p.provider),
+                            ),
+                          )
+                        }
                       >
-                        更新报价
+                        {managed.has(p.provider) ? "采购与销售" : "更新报价"}
                       </Button>
                     </td>
                   </tr>

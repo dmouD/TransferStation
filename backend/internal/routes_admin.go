@@ -149,6 +149,9 @@ func (s *Server) saveRoute(c *gin.Context) error {
 		if tag.RowsAffected() != 1 {
 			return fail(409, "线路版本已变化，请刷新后重试")
 		}
+		if err = s.invalidateRouteProposals(ctx, tx, c.GetInt("uid"), r.Provider); err != nil {
+			return err
+		}
 		target := fmt.Sprintf("%s/%s revision=%d generation=%d active=%t protocol=%s", r.Provider, r.ID, r.Revision, r.Generation, r.Active, r.Protocol)
 		return audit(ctx, tx, c.GetInt("uid"), action, target)
 	})

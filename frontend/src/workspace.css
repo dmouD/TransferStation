@@ -226,6 +226,21 @@ aside .drawerClose {
 .work .bar h2 > span {
   display: inline-block;
 }
+/* 仅有未读低价时显示提示。链接另有可读名称，颜色不承担全部含义。 */
+.work .bar .unreadBell {
+  position: relative;
+  color: var(--accent);
+}
+.work .bar .unreadBell::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
 
 /* 七天用量始终按等宽列排列。窄屏收紧标签间距，精确值可从柱子的无障碍名称获取。 */
 .work .trendHead {

@@ -268,7 +268,9 @@ function actions(table: string, admin: boolean, r: Row): Action[] {
       return [
         {
           title: "管理用户",
-          description: String(r.email),
+          description:
+            r.email +
+            "。若用户为商家，封禁会使其待审和待生效的报价失效。已上架报价需到商家管理单独停售。",
           path: "admin/user",
           initial: r,
           extra,

@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"log"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -73,6 +74,12 @@ func (s *Server) notify(ctx context.Context) error {
 
 // Jobs 启动时即恢复遗留冻结。只删除过期的明细和认证数据，财务流水、价格版本和日汇总长期保留。
 func (s *Server) Jobs(ctx context.Context) {
+	// 报价排期、低价邮件和冻结恢复各自运行。SMTP 较慢时不能推迟价格切换或资金核对。
+	// 先取消任务再由主进程关闭数据库，避免在事务中途释放连接池。
+	var workers sync.WaitGroup
+	workers.Go(func() { s.runListings(ctx) })
+	workers.Go(func() { s.runPriceAlerts(ctx) })
+	defer workers.Wait()
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
 	for {

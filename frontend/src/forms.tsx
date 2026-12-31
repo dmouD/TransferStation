@@ -110,8 +110,45 @@ export function offerEditor(
   provider: string,
   models: string[],
   row?: Row,
+  managed = false,
+  applicationId?: number | null,
 ): Action {
   const base = modelEditor(row);
+  // 已绑定的商家自行提报零售价，运营只调整采购条件、Compact 和紧急下架。
+  // 当前版本与三项原价送回服务端复核，过期的运营表单不能覆盖商家刚发布的新版本。
+  if (managed && row)
+    return {
+      ...base,
+      title: "采购与销售",
+      path: "admin/offer",
+      description:
+        provider +
+        " · " +
+        row.model +
+        "。运营维护采购与能力，可紧急下架。零售价与重新上架由商家申请。本次保存将使该型号待审或已排期的报价失效。",
+      extra: {
+        provider,
+        model: row.model,
+        application_id: applicationId ?? null,
+        id: row.id,
+        input: row.input,
+        cached: row.cached,
+        output: row.output,
+      },
+      fields: priceFields.filter(
+        ([name]) =>
+          [
+            "currency",
+            "fx",
+            "buyinput",
+            "buycached",
+            "buyoutput",
+            "compact",
+          ].includes(name) ||
+          (name === "active" && !!row.offered),
+      ),
+      initial: { ...base.initial, active: row.offered },
+    };
   const model: Field[] = row ? [] : [["model", "已发布的模型", models]];
   return {
     ...base,

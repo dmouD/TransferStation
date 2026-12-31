@@ -1,0 +1,327 @@
+/* 商家报价沿用工作区的明暗色板。每一项的原价和新价在同一个定义中，
+   长型号与高精度单价可换行，移动端不需要横向滚动才能看到审批按钮。 */
+.merchantListings,
+.listingDialog form,
+.listingDialog fieldset:not([hidden]),
+.listingGroup,
+.listingSummary,
+.listingGrid,
+.listingGrid article {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.merchantListings {
+  gap: 22px;
+  scroll-margin-top: 68px;
+}
+.merchantListings h3,
+.listingHead,
+.listingToolbar,
+.listingHeader,
+.listingActions,
+.listingMeta,
+.listingRates dd,
+.listingRule,
+.listingSearch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.listingHead,
+.listingToolbar,
+.listingHeader {
+  justify-content: space-between;
+  gap: 12px;
+}
+.listingToolbar > div:first-child {
+  flex: 1 1 390px;
+}
+.listingHeader h3 svg {
+  color: var(--accent);
+}
+.merchantListings h3 small {
+  font-weight: 500;
+  font-size: 14px;
+}
+.listingToolbar p,
+.listingHeader p,
+.listingDialog p,
+.listingGrid p {
+  font-size: 13px;
+}
+.listingToolbar p,
+.listingHeader p {
+  margin-top: 4px;
+}
+.listingZone {
+  white-space: nowrap;
+}
+.listingIdentity {
+  min-width: 0;
+  flex: 1 1 170px;
+}
+.listingIdentity > strong {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+}
+.listingIdentity > small,
+.listingMeta {
+  font-size: 12px;
+  color: var(--sub);
+}
+.listingMeta {
+  row-gap: 3px;
+}
+.listingEnd {
+  justify-content: flex-end;
+}
+.listingPager {
+  justify-content: center;
+  color: var(--sub);
+}
+.listingGroup {
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.listingGrid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 425px), 1fr));
+}
+.listingGrid article {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 16px;
+  gap: 10px;
+  align-content: start;
+}
+.listingGrid article:only-child {
+  grid-column: 1/-1;
+}
+.listingBadge {
+  display: inline-flex;
+  align-items: center;
+  background: var(--panel);
+  color: var(--sub);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.listingBadge[data-state="published"] {
+  color: var(--safe);
+  background: color-mix(in srgb, var(--safe) 9%, transparent);
+}
+.listingBadge[data-state="scheduled"],
+.listingBadge[data-state="pending"],
+.listingNotice {
+  background: var(--tint);
+  color: var(--accent);
+}
+.listingBadge[data-state="rejected"],
+.listingReason {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 9%, transparent);
+}
+.listingReason,
+.listingNotice,
+.listingReference {
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.listingRule {
+  flex-wrap: nowrap;
+  align-items: baseline;
+}
+.listingRule svg {
+  flex-shrink: 0;
+  align-self: flex-start;
+  margin-top: 4px;
+}
+.listingEmpty {
+  text-align: center;
+  margin: 12px 0;
+}
+.listingEmpty .ant-btn {
+  margin-top: 8px;
+}
+.listingRates {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+/* 工作区通用明细给 dt 固定宽度。这里是三列价格，桌面端必须让数值独占一行。 */
+.listingRates > div {
+  display: block;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+.listingRates dt,
+.listingWas {
+  font-size: 12px;
+  color: var(--sub);
+}
+.listingRates dd {
+  margin: 2px 0 0;
+  gap: 2px 5px;
+  line-height: 1.5;
+}
+.listingRates dd strong {
+  font-weight: 600;
+}
+.listingRates [data-change="up"] {
+  color: var(--warning);
+}
+.listingRates [data-change="down"] {
+  color: var(--safe);
+}
+.listingRates dd svg {
+  color: var(--sub);
+}
+.listingOffers article {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) 170px;
+  gap: 14px;
+  padding: 15px 0;
+  border-top: 1px solid var(--line);
+}
+.listingOffers article:last-child {
+  padding-bottom: 0;
+}
+.listingOffers .listingMeta {
+  margin-block: 4px;
+}
+.listingDialog fieldset {
+  padding: 0;
+  margin: 0;
+  border: none;
+}
+.listingDialog label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  font-size: 13px;
+}
+.listingFields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.listingReference {
+  background: var(--panel);
+  font-size: 13px;
+}
+.listingDialog :is(.listingIdentity, .listingReference) .listingRates {
+  margin-top: 10px;
+}
+.listingDialog :is(input, textarea, select),
+.merchantListings select,
+.listingSearch {
+  border-radius: var(--control-radius);
+  border: 1px solid var(--line);
+  padding: 7px 10px;
+  background: var(--surface);
+  color: var(--ink);
+  width: 100%;
+  font: inherit;
+  min-width: 0;
+  min-height: 36px;
+}
+.listingDialog textarea {
+  resize: vertical;
+}
+.listingDialog :is(input, select):is(:disabled, :read-only:not(select)) {
+  color: var(--sub);
+  background: var(--panel);
+}
+.merchantListings select {
+  width: auto;
+  max-width: 100%;
+}
+.listingSearch {
+  max-width: 360px;
+  flex-wrap: nowrap;
+  color: var(--sub);
+}
+.listingSearch input {
+  border: 0;
+  outline: none;
+  background: transparent;
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+  font: inherit;
+}
+.listingDialog :is(input, textarea, select, .listingSummary):focus-visible,
+.listingSearch:focus-within,
+.merchantListings select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (max-width: 1050px) {
+  .listingOffers article {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .listingOffers article .listingRates {
+    grid-column: 1/-1;
+    grid-row: 2;
+  }
+}
+@media (max-width: 650px) {
+  .listingDialog .ant-modal-container {
+    padding: 18px 14px;
+  }
+  .listingOffers article,
+  .listingFields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .listingGrid article {
+    padding: 12px;
+  }
+  .merchantListings .listingRates,
+  .listingDialog .listingRates {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .merchantListings .listingRates > div,
+  .listingDialog .listingRates > div {
+    display: grid;
+    grid-template-columns: 66px minmax(0, 1fr);
+    align-items: center;
+    gap: 6px;
+  }
+  .merchantListings .listingRates dd,
+  .listingDialog .listingRates dd {
+    justify-content: flex-end;
+    margin: 0;
+  }
+  .listingActions .ant-btn {
+    min-height: 36px;
+  }
+  .listingFields {
+    gap: 10px;
+  }
+  .listingDialog form,
+  .listingDialog fieldset:not([hidden]),
+  .listingSummary {
+    gap: 12px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .listingGrid article,
+  .listingOffers article {
+    transition: background-color var(--motion-fast) var(--ease-out);
+  }
+  .listingGrid article:focus-within,
+  .listingOffers article:focus-within {
+    background: color-mix(in srgb, var(--tint) 30%, var(--surface));
+  }
+}

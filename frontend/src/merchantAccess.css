@@ -1,0 +1,262 @@
+/* 入驻页面沿用工作区主题和字号。长名称、邮箱、原因允许换行，窄屏不用横向滚动完成审批。 */
+.maPanel,
+.maDialog {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.maPanel p,
+.maDialog p,
+.maHint,
+.maEmpty,
+.maPanel small {
+  color: var(--sub);
+  font-size: 13px;
+}
+.maPanel a:not(.ant-btn) {
+  color: var(--accent);
+}
+.maPanel .maWarning,
+.maDialog .maWarning {
+  color: var(--warning);
+}
+.maRow,
+.maButtons,
+.maIdentity,
+.maHint,
+.maDecision,
+.maPager {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.maRow,
+.maHint {
+  justify-content: space-between;
+}
+.maIdentity {
+  gap: 8px;
+  flex: 1;
+}
+.maIdentity > svg,
+.maSteps svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.maIdentity code,
+.maApplication code {
+  color: var(--sub);
+  font-size: 13px;
+}
+.maPanel .maText,
+.maDialog .maText {
+  white-space: pre-wrap;
+  color: var(--ink);
+  font-size: 14px;
+}
+.maBadge {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--panel);
+  color: var(--sub);
+}
+.maBadge[data-state="approved"] {
+  background: color-mix(in srgb, var(--safe) 10%, transparent);
+  color: var(--safe);
+}
+.maBadge[data-state="pending"] {
+  background: var(--tint);
+  color: var(--accent);
+}
+.maBadge:is([data-state="rejected"], [data-state="revoked"]) {
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  color: var(--warning);
+}
+.maLatest,
+.maFormGrid,
+.maHistory,
+.maDecision,
+.maDialog form {
+  margin-top: 18px;
+}
+.maLatest,
+.maSteps,
+.maExisting {
+  padding: 16px;
+  border-radius: var(--control-radius);
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+.maFormGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(235px, 1fr);
+  align-items: start;
+  gap: clamp(20px, 4vw, 64px);
+}
+.maSteps {
+  padding: 22px;
+}
+.maSteps h4 {
+  margin: 0;
+  font-size: 15px;
+}
+.maSteps > div {
+  display: flex;
+  gap: 10px;
+  margin-top: 20px;
+}
+.maSteps p {
+  margin-top: 3px;
+}
+.maSteps svg {
+  margin-top: 3px;
+}
+.maSteps b,
+.maIdentity b {
+  font-weight: 600;
+}
+.maStack,
+.maField {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  margin: 0;
+}
+.maField {
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 500;
+}
+.maField :is(input, textarea, select),
+.maButtons select {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  color: var(--ink);
+  background: var(--surface);
+  padding: 7px 10px;
+  font: inherit;
+  font-weight: 400;
+  line-height: 1.6;
+}
+.maField textarea {
+  resize: vertical;
+  min-height: 84px;
+}
+.maButtons select {
+  width: auto;
+  padding-block: 4px;
+  font-size: 14px;
+}
+.maField :is(input, textarea, select):focus-visible,
+.maButtons select:focus-visible,
+.maHistory summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.maHint {
+  margin-top: -10px;
+  font-size: 12px;
+  gap: 6px;
+}
+.maCheck {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  cursor: pointer;
+}
+.maCheck input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  margin: 3px 0 0;
+}
+.maExisting {
+  background: var(--tint);
+  border-color: transparent;
+}
+.maHistory summary {
+  color: var(--sub);
+  font-size: 13px;
+  cursor: pointer;
+}
+.maHistoryItem,
+.maApplication {
+  border-top: 1px solid var(--line);
+  margin-top: 17px;
+  padding-top: 17px;
+}
+.maDecision,
+.maPager {
+  justify-content: flex-end;
+}
+.maDecision .maWarning {
+  margin-right: auto;
+}
+.maPager {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+  margin-top: 18px;
+  font-size: 13px;
+  color: var(--sub);
+}
+.maEmpty {
+  text-align: center;
+  padding: 28px 12px;
+}
+.maEmpty .ant-btn {
+  margin-inline-start: 8px;
+}
+.maDialog .ant-modal-body {
+  max-height: 72dvh;
+  overflow-y: auto;
+}
+.maDialog .maStack {
+  padding: 4px;
+}
+@media (max-width: 960px) {
+  .maFormGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 590px) {
+  .maIdentity {
+    flex: auto;
+  }
+  .maLatest,
+  .maSteps,
+  .maExisting {
+    padding: 12px;
+  }
+  .maDecision .maWarning {
+    width: 100%;
+  }
+  .maPanel .ant-btn,
+  .maDialog .ant-btn,
+  .maField :is(input, select),
+  .maButtons select {
+    min-height: 40px;
+  }
+  .maField :is(input, textarea, select),
+  .maButtons select {
+    font-size: 16px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .maField :is(input, textarea, select),
+  .maButtons select {
+    transition: border-color var(--motion-fast) var(--ease-out);
+  }
+  .maField :is(input, textarea, select):hover,
+  .maButtons select:hover {
+    border-color: var(--accent);
+  }
+}
