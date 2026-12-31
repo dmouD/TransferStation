@@ -20,6 +20,9 @@ import {
 import zhCN from "antd/locale/zh_CN";
 import {
   ArrowUpRight,
+  ChartPie,
+  SquareTerminal,
+  Store,
   BookOpen,
   ChartColumn,
   ChevronRight,
@@ -60,6 +63,9 @@ import { useTheme } from "./theme";
 import { Brand, ThemeButton, CopyButton, Stat } from "./common";
 import { createKey, Editor, type Action } from "./forms";
 import { Records } from "./records";
+import { Playground } from "./playground";
+import { UsageReport } from "./usage";
+import { Market } from "./market";
 import "./workspace.css";
 import "./function-motion.css";
 
@@ -68,8 +74,11 @@ type Nav = [path: string, label: string, icon: LucideIcon, group?: string];
 const customer: Nav[] = [
   ["overview", "控制台", LayoutDashboard, "个人工作区"],
   ["keys", "API 密钥", KeyRound],
+  ["providers", "商家市场", Store],
   ["topups", "充值中心", Wallet],
-  ["requests", "使用记录", ChartColumn, "用量与账单"],
+  ["playground", "在线试调", SquareTerminal],
+  ["usage", "用量分析", ChartPie, "用量与账单"],
+  ["requests", "使用记录", ChartColumn],
   ["ledger", "账单中心", Receipt],
   ["models", "模型价格", Coins, "接入与设置"],
   ["docs", "接入指南", BookOpen],
@@ -81,6 +90,7 @@ const operations: Nav[] = [
   ["keys", "客户密钥", KeyRound],
   ["codes", "兑换码管理", Ticket],
   ["prices", "模型管理", SlidersHorizontal, "模型与渠道"],
+  ["providers", "商家管理", Store],
   ["versions", "价格历史", History],
   ["channel", "上游渠道", Network],
   ["requests", "请求日志", ChartColumn, "用量与对账"],
@@ -302,7 +312,9 @@ function Dashboard({
     [revision, bump] = useState(0);
   const admin = route.startsWith("admin/") && profile.user.admin,
     items = admin ? operations : customer;
-  const current = route.split("/").at(-1),
+  const [view, query] = route.split("?", 2);
+  const params = new URLSearchParams(query);
+  const current = view.split("/").at(-1),
     [table, title] = items.find(([path]) => path === current) || items[0];
   // 指示块与选中项共用滚动容器，测量相对位置即可。首次打开深链接、横竖屏切换或从抽屉
   // 返回桌面时，重新把选中项移到可见范围。每个菜单只观察当前项，切换时解除旧项的观察。
@@ -415,9 +427,26 @@ function Dashboard({
             <Overview profile={profile} edit={edit} />
           ) : table === "summary" ? (
             <Summary revision={revision} />
+          ) : table === "providers" ? (
+            <Market
+              admin={admin}
+              revision={revision}
+              edit={edit}
+              requested={params.get("model") || ""}
+            />
+          ) : table === "playground" ? (
+            <Playground
+              prices={info.prices}
+              requested={params.get("model") || ""}
+            />
+          ) : table === "usage" ? (
+            <UsageReport revision={revision} />
           ) : table === "models" ? (
             <div className="panel">
-              <Prices info={info} />
+              <Prices
+                info={info}
+                create={(model) => edit({ ...createKey, modelScope: [model] })}
+              />
             </div>
           ) : table === "docs" ? (
             <div className="panel">
@@ -497,6 +526,15 @@ function Dashboard({
               )}
               <Records
                 table={table}
+                heading={
+                  !admin && table === "keys" ? (
+                    <p className="keyHint">
+                      在「模型权限」中可切换计费方式。自动比价只使用
+                      <a href="#providers">已订阅商家</a>的报价。
+                    </p>
+                  ) : undefined
+                }
+                filter={!admin && table === "requests" ? params : undefined}
                 revision={revision}
                 admin={admin}
                 edit={edit}
@@ -508,6 +546,7 @@ function Dashboard({
       {action && (
         <Editor
           action={action}
+          prices={info.prices}
           close={() => edit(undefined)}
           refresh={refresh}
         />
@@ -523,6 +562,12 @@ function Site({ dark, flip }: { dark: boolean; flip: () => void }) {
     [profile, setProfile] = useState<Profile | null>(),
     [failed, setFailed] = useState(false);
   const { message } = App.useApp();
+  // 只有站内客户页面能作为登录后的落点，保留从公开价格页带来的试调型号。
+  const [destination] = useState(() =>
+    customer.some(([name]) => name === route.split("?")[0])
+      ? route
+      : "overview",
+  );
   const update = useCallback(async () => {
     try {
       const [pub, me] = await Promise.all([
@@ -583,7 +628,7 @@ function Site({ dark, flip }: { dark: boolean; flip: () => void }) {
   const mode = unauth.includes(route) ? route : "login";
   return (
     <main className="accountEntry">
-      <Auth mode={mode} info={info} done={update} />
+      <Auth mode={mode} info={info} done={update} destination={destination} />
     </main>
   );
 }

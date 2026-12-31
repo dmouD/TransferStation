@@ -6,7 +6,9 @@ export default defineConfig({
   timeout: 60000,
   use: {
     baseURL: "http://127.0.0.1:" + (process.env.TS_WEB_PORT || 5321),
-    channel: "chrome",
+    // 无桌面 Chrome 时可用 Playwright 配套的 Chromium，默认保持原有验收环境。
+    channel:
+      process.env.TS_BROWSER_CHANNEL === "bundled" ? undefined : "chrome",
     screenshot: "off",
     trace: "off",
   },

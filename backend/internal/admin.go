@@ -16,20 +16,23 @@ import (
 
 // 客户查询永远绑定当前会话的用户编号，不接受筛选参数覆盖。管理员只能通过单独的管理路由使用更宽的视图。
 var customerQueries = map[string]string{
-	"keys":     "SELECT id,name,prefix,quota,spent,held,active,created,last_used FROM api_keys WHERE uid=$1 AND NOT deleted ORDER BY id DESC",
-	"ledger":   "SELECT id,kind,amount,balance,held,reference,reason,created FROM wallet_transactions WHERE uid=$1 ORDER BY id DESC",
-	"requests": "SELECT id,model,key_id,state,status,input,cached,output,fee,elapsed,created FROM requests WHERE uid=$1 ORDER BY created DESC",
-	"topups":   "SELECT r.id,p.amount,r.redeemed FROM redemption_codes r JOIN payment_orders p USING(reference) WHERE r.uid=$1 ORDER BY redeemed DESC",
+	"keys":   "SELECT id,name,prefix,allowed_models,market,quota,spent,held,active,created,last_used FROM api_keys WHERE uid=$1 AND NOT deleted ORDER BY id DESC",
+	"ledger": "SELECT id,kind,amount,balance,held,reference,reason,created FROM wallet_transactions WHERE uid=$1 ORDER BY id DESC",
+	// 客户只能读取自己当时购买的零售快照。不要将当前报价、采购金额或汇率混入对客账单。
+	"requests": `SELECT r.id,r.model,r.key_id,r.price_id,p.provider,r.multiplier,p.input AS price_input,p.cached AS price_cached,
+ p.output AS price_output,b.amount AS reserved,r.state,r.status,r.input,r.cached,r.output,r.fee,r.elapsed,r.created
+ FROM requests r JOIN model_prices p ON p.id=r.price_id JOIN billing_reservations b ON b.request_id=r.id WHERE r.uid=$1`,
+	"topups": "SELECT r.id,p.amount,r.redeemed FROM redemption_codes r JOIN payment_orders p USING(reference) WHERE r.uid=$1 ORDER BY redeemed DESC",
 }
 
 var adminQueries = map[string]string{
 	"users":    "SELECT id,email,admin,banned,concurrency,rpm,balance,held,created FROM users JOIN wallets ON uid=id ORDER BY id DESC",
-	"keys":     "SELECT id,uid,name,prefix,quota,spent,held,active,deleted,last_used FROM api_keys ORDER BY id DESC",
-	"requests": "SELECT * FROM requests ORDER BY created DESC",
-	"review":   "SELECT r.*,b.amount AS frozen FROM requests r JOIN billing_reservations b ON b.request_id=r.id WHERE state IN ('pending','review') ORDER BY created",
+	"keys":     "SELECT id,uid,name,prefix,allowed_models,market,quota,spent,held,active,deleted,last_used FROM api_keys ORDER BY id DESC",
+	"requests": "SELECT r.*,p.provider FROM requests r JOIN model_prices p ON p.id=r.price_id ORDER BY r.created DESC",
+	"review":   "SELECT r.*,p.provider,b.amount AS frozen FROM requests r JOIN model_prices p ON p.id=r.price_id JOIN billing_reservations b ON b.request_id=r.id WHERE r.state IN ('pending','review') ORDER BY r.created",
 	"ledger":   "SELECT * FROM wallet_transactions ORDER BY id DESC",
 	"codes":    "SELECT r.id,reference,amount,uid,void,redeemed,p.created FROM redemption_codes r JOIN payment_orders p USING(reference) ORDER BY r.id DESC",
-	"prices":   "SELECT DISTINCT ON(model) p.*,m.active FROM model_prices p JOIN models m USING(model) ORDER BY model,p.id DESC",
+	"prices":   "SELECT p.*,m.active FROM current_prices p JOIN models m USING(model) WHERE p.provider IS NULL ORDER BY model",
 	"versions": "SELECT * FROM model_prices ORDER BY id DESC",
 	"audit":    "SELECT * FROM audit_logs ORDER BY id DESC",
 	"settings": "SELECT * FROM settings",
@@ -68,6 +71,14 @@ func (s *Server) data(c *gin.Context) error {
 	} else {
 		q = customerQueries[table]
 		args = append(args, c.GetInt("uid"))
+		if table == "requests" {
+			filter, values, err := requestFilter(c)
+			if err != nil {
+				return err
+			}
+			q += filter + " ORDER BY r.created DESC,r.id DESC"
+			args = append(args, values...)
+		}
 	}
 	if q == "" {
 		return fail(404, "没有此项数据")
@@ -101,6 +112,7 @@ func audit(ctx context.Context, tx pgx.Tx, actor int, action, target string) err
 
 // adminInput 的金额均由前端转为整数微元。reference 为外部收款凭证或资金调整业务号，不允许用随机编号规避重复校验。
 type adminInput struct {
+	Provider, Name, Description                                                                               string
 	ID, Quantity, Concurrency, RPM, Capacity, KeyLimit, KeyConcurrency, AlertCount, ContextLimit, OutputLimit int
 	Amount, Input, Cached, Output, BuyInput, BuyCached, BuyOutput, FX, RouterTokens                           int64
 	Reference, Reason, Email, IP, Model, Currency, Registration, Site, Purchase, Announcement, Day            string
@@ -119,7 +131,10 @@ func (s *Server) admin(c *gin.Context) error {
 	a := c.Param("action")
 	invalid := fail(400, "请检查字段范围与必填信息")
 	if a == "health" {
-		ids, err := s.catalog(c)
+		if b.Provider != "" && s.providerKeys[b.Provider] == "" {
+			return fail(409, "商家尚未配置")
+		}
+		ids, err := s.catalog(c.Request.Context(), b.Provider)
 		if err != nil {
 			return err
 		}
@@ -202,7 +217,22 @@ func (s *Server) admin(c *gin.Context) error {
 			}
 			target += " " + b.Reference
 			err = ledger(c, tx, b.ID, b.Amount, 0, a, b.Reference, b.Reason)
-		case "price":
+		case "provider":
+			target = fmt.Sprintf("%s active=%t", b.Provider, b.Active)
+			err = s.saveProvider(c, tx, b)
+		case "price", "offer":
+			if (a == "offer") != (b.Provider != "") {
+				return invalid
+			}
+			if a == "offer" {
+				if err = s.offerLimits(c, tx, &b); err != nil {
+					return err
+				}
+			}
+			// 控制台使用安全整数传递单价和汇率，避免合法的低用量金额掩盖超精度单价。
+			if max(b.Input, b.Cached, b.Output, b.BuyInput, b.BuyCached, b.BuyOutput, b.FX) > 9000000000000000 {
+				return invalid
+			}
 			if !validName.MatchString(b.Model) || (b.Currency != "USD" && b.Currency != "CNY") || b.Currency == "CNY" && b.FX != 1000000 {
 				return invalid
 			}
@@ -215,14 +245,23 @@ func (s *Server) admin(c *gin.Context) error {
 				return invalid
 			}
 			target = b.Model
-			if err = exec("INSERT INTO models VALUES($1,$2) ON CONFLICT(model) DO UPDATE SET active=excluded.active", target, b.Active); err != nil {
-				return err
+			if a == "price" {
+				if err = exec("INSERT INTO models VALUES($1,$2) ON CONFLICT(model) DO UPDATE SET active=excluded.active", target, b.Active); err != nil {
+					return err
+				}
+				if _, err = tx.Exec(c, "INSERT INTO channel_models VALUES('router',$1) ON CONFLICT DO NOTHING", target); err != nil {
+					return err
+				}
+			} else {
+				target = fmt.Sprintf("%s/%s offered=%t", b.Provider, b.Model, b.Active)
 			}
-			if _, err = tx.Exec(c, "INSERT INTO channel_models VALUES('router',$1) ON CONFLICT DO NOTHING", target); err != nil {
-				return err
+			// 标准价和商家价共用不可变版本，只有标准价动作能修改全局型号和通道映射。
+			var version int
+			err = tx.QueryRow(c, `INSERT INTO model_prices(model,input,cached,output,buy_input,buy_cached,buy_output,currency,fx,context_limit,output_limit,compact,provider,offered)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NULLIF($13::text,''),$14) RETURNING id`, b.Model, b.Input, b.Cached, b.Output, b.BuyInput, b.BuyCached, b.BuyOutput, b.Currency, b.FX, b.ContextLimit, b.OutputLimit, b.Compact, b.Provider, a == "price" || b.Active).Scan(&version)
+			if a == "offer" {
+				target += fmt.Sprintf(" v%d", version)
 			}
-			err = exec(`INSERT INTO model_prices(model,input,cached,output,buy_input,buy_cached,buy_output,currency,fx,context_limit,output_limit,compact)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, target, b.Input, b.Cached, b.Output, b.BuyInput, b.BuyCached, b.BuyOutput, b.Currency, b.FX, b.ContextLimit, b.OutputLimit, b.Compact)
 		case "settings":
 			if b.Site == "" || len(b.Site) > 96 || len(b.Purchase)+len(b.Announcement) > 4000 {
 				return invalid

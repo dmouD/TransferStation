@@ -39,6 +39,8 @@ case "${1:-go}" in
     export PORT="$TS_API_PORT" PUBLIC_ORIGIN="http://127.0.0.1:$TS_WEB_PORT" LOCAL_MAIL=1
     export DATABASE_URL="$TS_TEST_PG" REDIS_URL="$redis/3" APP_SECRET="$(openssl rand -hex 32)"
     export ADMIN_EMAIL=admin@example.test ADMIN_PASSWORD="$(openssl rand -hex 16)" ADMIN_TOTP_SECRET="$(openssl rand 20 | base32)"
+    # 商家测试只使用本地模拟工作空间，禁止继承部署配置。
+    export ROUTER_PROVIDER_KEYS='{"north":"rp-mock-north","south":"rp-mock-south"}'
     export ROUTER_HOST="" ROUTER_KEY=rp-mock ROUTER_URL="http://127.0.0.1:$TS_MOCK_PORT" ALERT_EMAIL=""
     (cd backend && go build -o "$tmp/station" ./cmd)
     "$tmp/station" admin
@@ -69,6 +71,13 @@ INSERT INTO models VALUES('ts-demo',true);
 INSERT INTO channel_models VALUES('router','ts-demo');
 INSERT INTO model_prices(model,input,cached,output,buy_input,buy_cached,buy_output,currency,fx,context_limit,output_limit,compact)
 VALUES('ts-demo',1000000,250000,2000000,600000,150000,1000000,'CNY',1000000,20000,4000,true);
+-- 两家演示报价在不同输出长度下各有优势，便于检查自动比价与退订。正式库不执行这些语句。
+INSERT INTO providers(id,name,description,active) VALUES
+ ('north','北辰算力','本地模拟商家，输入价较低，支持 Compact。',true),
+ ('south','南星模型','本地模拟商家，输出价较低。',true);
+INSERT INTO model_prices(provider,model,input,cached,output,buy_input,buy_cached,buy_output,currency,fx,context_limit,output_limit,compact)
+ VALUES ('north','ts-demo',1000000,250000,10000000,500000,100000,800000,'CNY',1000000,20000,4000,true),
+ ('south','ts-demo',2000000,250000,1000000,500000,100000,800000,'CNY',1000000,20000,4000,false);
 SQL
         # 终端和日志不显示密码与种子。把一次性演示环境账号写入权限 0600 的临时文件。
         (umask 077; printf '邮箱 %s\n密码 %s\n验证器 Base32 密钥 %s\n' "$ADMIN_EMAIL" "$ADMIN_PASSWORD" "$ADMIN_TOTP_SECRET" > "$tmp/admin.txt")

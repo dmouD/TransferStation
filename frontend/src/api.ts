@@ -1,5 +1,5 @@
 /** 控制台共享接口与金额转换。只依赖同源 Cookie，浏览器存储中不保留客户密钥和登录态。 */
-export type Row = Record<string, string | number | boolean | null>;
+export type Row = Record<string, string | number | boolean | string[] | null>;
 /** 后台表格每页最多 50 行，more 表示是否还有下一页。 */
 export interface Page {
   items: Row[];
@@ -78,9 +78,19 @@ export function decimal(value: unknown) {
 }
 /** 仅展示金额时添加人民币符号。 */
 export const money = (n: unknown) => "¥" + decimal(n);
+/** 按标准档对单次请求试算，缓存已包含在输入中。与服务端相同，只在合计后向上舍入到整数微元。 */
+export function estimate(
+  p: Row,
+  input: number,
+  cached: number,
+  output: number,
+) {
+  const base =
+    BigInt(input - cached) * BigInt(String(p.input)) +
+    BigInt(cached) * BigInt(String(p.cached)) +
+    BigInt(output) * BigInt(String(p.output));
+  return (base + 999999n) / 1000000n;
+}
 /** 模型首发倍率为 1，预留额按全窗口输入加最大输出计算，向上取整到微元。 */
 export const hold = (p: Row) =>
-  (BigInt(String(p.input)) * BigInt(String(p.context_limit)) +
-    BigInt(String(p.output)) * BigInt(String(p.output_limit)) +
-    999999n) /
-  1000000n;
+  estimate(p, Number(p.context_limit), 0, Number(p.output_limit));

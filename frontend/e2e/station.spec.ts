@@ -106,6 +106,51 @@ test("人工发码、邮箱注册、充值、流式调用与账单查询", async
   await admin.getByRole("link", { name: "运营概览", exact: true }).click();
   await admin.getByRole("button", { name: "立即核对" }).click();
   await expect(admin.getByText(/最近一次核对通过/)).toBeVisible();
+  // 运营通过页面登记两家隔离商家。每个型号沿用标准上限，两个销售版本各自保留采购字段。
+  await admin
+    .getByRole("navigation")
+    .getByRole("link", { name: "商家管理" })
+    .click();
+  const editor = admin.getByRole("dialog");
+  for (const [name, input, output] of [
+    ["北辰算力", "1", "10"],
+    ["南星模型", "2", "1"],
+  ]) {
+    await admin.getByRole("button", { name: "登记商家" }).click();
+    await editor.locator("#name").fill(name);
+    await editor.locator("#active").click();
+    await editor.locator("button[type=submit]").click();
+    const card = admin.getByRole("article", { name });
+    await expect(card).toContainText("开放订阅");
+    await card.getByRole("button", { name: "新增报价" }).click();
+    for (const [field, value] of Object.entries({
+      input,
+      output,
+      cached: "0.25",
+      buyinput: "0.5",
+      buycached: "0.1",
+      buyoutput: "0.8",
+    })) {
+      await editor.locator("#" + field).fill(value);
+    }
+    await editor.locator("#active").click();
+    await editor.locator("button[type=submit]").click();
+    await expect(card).toContainText("1 个在售模型");
+  }
+  // 再次发布同一报价时不能更改商家和型号。下架版本要立即隐藏，重新打开后方可订阅使用。
+  await admin.getByLabel("筛选商家").selectOption("north");
+  const quoteRow = admin
+    .getByRole("table", { name: "商家报价管理" })
+    .locator("tbody tr");
+  await expect(quoteRow).toHaveCount(1);
+  for (const state of ["已下架", "在售"]) {
+    await quoteRow.getByRole("button", { name: "更新报价" }).click();
+    await expect(editor).toContainText("north · ts-demo");
+    await expect(editor.locator("#input")).toHaveValue("1.00");
+    await editor.locator("#active").click();
+    await editor.locator("button[type=submit]").click();
+    await expect(quoteRow).toContainText(state);
+  }
   await admin.close();
 
   const page = await browser.newPage();
@@ -148,6 +193,104 @@ test("人工发码、邮箱注册、充值、流式调用与账单查询", async
   await page.getByText("账单中心").click();
   await expect(page.getByText("已结算")).toBeVisible();
   await expect(page.getByText("¥-0.00006")).toBeVisible();
+  // 从模型目录创建受限密钥。向本机模拟上游发送一次付费试调，核对密钥权限、请求编号和金额。
+  await page.getByRole("link", { name: "模型价格" }).click();
+  await page.getByRole("button", { name: "创建密钥" }).click();
+  await expect(dialog.getByRole("radio", { name: "指定模型" })).toBeChecked();
+  await dialog.locator("#name").fill("试调项目");
+  await dialog.locator("button[type=submit]").click();
+  const trialKey = await dialog.locator("textarea[readonly]").inputValue();
+  await page.getByText("我已保存").click();
+  await page.getByRole("link", { name: "API 密钥" }).click();
+  const project = page.getByRole("row").filter({ hasText: "试调项目" });
+  await expect(project).toContainText("ts-demo");
+  await project.getByRole("button", { name: "模型权限" }).click();
+  await expect(dialog.getByRole("radio", { name: "指定模型" })).toBeChecked();
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await page.getByRole("link", { name: "在线试调" }).click();
+  const temporary = page.locator('.trialForm input[type="password"]');
+  await temporary.fill(trialKey);
+  await page.getByRole("button", { name: "查询可用模型" }).click();
+  await expect(page.locator(".modelNotice")).toContainText("当前可用 1 个模型");
+  await page.getByLabel("输入内容").fill("test");
+  await page.getByRole("button", { name: "发送并计费" }).click();
+  await expect(temporary).toHaveValue("");
+  await expect(page.locator(".trialResult pre")).toHaveText("test");
+  await expect(page.locator(".trialResult")).toContainText("已完成");
+  await expect(page.locator(".trialMetrics")).toContainText("缓存 80");
+  const requestId = await page.locator(".trialId code").innerText();
+  await page.getByRole("link", { name: "查看使用记录" }).click();
+  await expect(page.getByPlaceholder("搜索当前记录")).toHaveValue(requestId);
+  await expect(page.locator("tbody tr")).toHaveCount(1);
+  await expect(page.locator("tbody")).toContainText("¥0.00006");
+  await page.getByRole("link", { name: "用量分析" }).click();
+  await expect(page.locator(".usageTotals")).toContainText("¥0.00012");
+  await page.getByText("按密钥", { exact: true }).click();
+  const usageRow = page.getByRole("row").filter({ hasText: "试调项目" });
+  await expect(usageRow).toContainText("¥0.00006");
+  await usageRow.getByRole("link", { name: "查看记录" }).click();
+  await expect(page.locator(".requestFilters")).toContainText("近 7 天");
+  await expect(page.locator("tbody tr")).toHaveCount(1);
+  await page.getByRole("link", { name: "清除筛选" }).click();
+  await expect(page.locator("tbody tr")).toHaveCount(2);
+  // 预览只按同一上限比较已订阅商家，密钥真正使用的工作空间由网关响应头和结算明细复核。
+  await page.getByRole("link", { name: "商家市场" }).click();
+  const createComparison = page.getByRole("button", { name: "创建比价密钥" });
+  await expect(createComparison).toBeDisabled();
+  for (const name of ["北辰算力", "南星模型"]) {
+    const card = page.getByRole("article", { name });
+    await card.getByRole("button", { name: "订阅商家" }).click();
+    await dialog.locator("button[type=submit]").click();
+    await expect(card).toContainText("已订阅");
+  }
+  const winner = page.locator(".winner");
+  await expect(winner).toContainText("南星模型");
+  await expect(winner).toContainText("¥0.044");
+  await page.getByRole("button", { name: "核对可用报价" }).click();
+  await expect(page.locator(".compareNotice")).toContainText(
+    "未发送推理或扣费",
+  );
+  await expect(winner).toContainText("核对时可用");
+  await page.getByLabel("最大输出 Token").fill("256");
+  await expect(winner).toContainText("北辰算力");
+  await expect(winner).toContainText("¥0.02256");
+  await expect(page.locator(".compareNotice")).toHaveCount(0);
+  await createComparison.click();
+  await expect(
+    dialog.getByRole("radio", { name: "跨商家自动比价" }),
+  ).toBeChecked();
+  await dialog.locator("#name").fill("比价项目");
+  await dialog.locator("button[type=submit]").click();
+  const comparisonKey = await dialog.locator("textarea[readonly]").inputValue();
+  await page.getByText("我已保存").click();
+  await page.getByRole("link", { name: "在线试调" }).click();
+  await temporary.fill(comparisonKey);
+  await page.getByRole("button", { name: "查询可用模型" }).click();
+  await expect(page.locator(".trialForm .note")).toContainText(
+    "自动比价密钥按本次输出上限",
+  );
+  await page.getByLabel("输入内容").fill("test");
+  await page.getByRole("button", { name: "发送并计费" }).click();
+  await expect(page.locator(".trialResult")).toContainText("商家 north");
+  await page.getByRole("link", { name: "用量分析" }).click();
+  await page.getByText("按商家", { exact: true }).click();
+  const merchant = page.getByRole("row").filter({ hasText: "北辰算力" });
+  await expect(merchant).toContainText("¥0.00014");
+  await merchant.getByRole("link", { name: "查看记录" }).click();
+  await expect(page.locator(".requestFilters")).toContainText("商家 north");
+  await page.getByRole("button", { name: /报价 #/ }).click();
+  await expect(dialog).toContainText("原始预留");
+  await expect(dialog).toContainText("¥0.02256");
+  await expect(dialog).toContainText("¥0.00014");
+  await dialog.getByRole("button", { name: "关闭" }).click();
+  await expect(page.locator("tbody tr")).toHaveCount(1);
+  await page.getByRole("link", { name: "商家市场" }).click();
+  const north = page.getByRole("article", { name: "北辰算力" });
+  await north.getByRole("button", { name: "取消订阅" }).click();
+  await dialog.locator("button[type=submit]").click();
+  await expect(north.getByRole("button", { name: "订阅商家" })).toBeVisible();
+  await page.getByLabel("最大输出 Token").fill("256");
+  await expect(winner).toContainText("南星模型");
   await page.getByRole("link", { name: "控制台" }).click();
   await page.getByRole("button", { name: "切换主题" }).click();
   await page.setViewportSize({ width: 390, height: 844 });

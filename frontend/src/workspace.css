@@ -176,3 +176,292 @@
     transform: scaleY(0);
   }
 }
+
+/* 试调配置与响应分栏。输出窗口只呈现纯文本，保留空白，长串内容在容器内折行。 */
+.trialGrid {
+  display: grid;
+  grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr);
+  gap: 20px;
+}
+.trialGrid .sectionTop {
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.trialGrid label {
+  display: block;
+  color: var(--sub);
+  font-size: 14px;
+  margin-bottom: 16px;
+}
+.trialGrid :is(input, select, textarea) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin-top: 6px;
+  border: 1px solid var(--line);
+  padding: 9px 12px;
+  border-radius: 9px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--bg);
+}
+.trialGrid :is(input, select, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+}
+.trialGrid textarea {
+  resize: vertical;
+}
+.trialForm .sectionTop label {
+  max-width: 140px;
+  margin-bottom: 0;
+}
+.trialGrid .actions {
+  flex-wrap: wrap;
+}
+.trialResult {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.trialResult pre {
+  flex: 1 1 240px;
+  overflow: auto;
+  max-height: 54vh;
+  padding: 18px;
+  background: var(--panel);
+  border-radius: 10px;
+  font-size: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 16px 0;
+}
+.trialResult code,
+.trialId,
+.trialMetrics,
+.requestFilters,
+.usageTotals {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  color: var(--sub);
+}
+.trialId code {
+  min-width: 0;
+  display: block;
+}
+.trialMetrics,
+.requestFilters {
+  margin-bottom: 16px;
+}
+.trialId {
+  margin-bottom: 10px;
+}
+.trialMetrics span,
+.requestFilters span {
+  padding: 4px 10px;
+  background: var(--panel);
+  border-radius: 7px;
+}
+.work :is(.trialGrid, .usageReport, .requestFilters) a:not(.ant-btn) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  font-size: 14px;
+  width: fit-content;
+}
+.usageTotals {
+  gap: 12px 32px;
+  margin: 30px 0;
+}
+.usageTotals b {
+  display: block;
+  color: var(--ink);
+  font-size: 22px;
+}
+.usageBar {
+  height: 4px;
+  margin-top: 5px;
+  border-radius: 4px;
+  background: var(--panel);
+}
+.usageBar i {
+  background: var(--accent);
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
+.scopeList {
+  display: block;
+  max-width: 230px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1050px) {
+  .trialGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 680px) {
+  .trialGrid :is(input, select, textarea) {
+    font-size: 16px;
+  }
+  .trialGrid .sectionTop {
+    gap: 8px;
+  }
+}
+
+.keySummary small {
+  display: block;
+  margin-top: 4px;
+}
+.keySummary b {
+  font-weight: 550;
+}
+.customerTable .scopeList {
+  min-width: 125px;
+}
+.customerTable :is(th, td) {
+  padding-inline: 12px;
+}
+.customerTable tr > td:first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 110px;
+}
+/* 用户需要在手机上直接看到操作和用量。保留表头供读屏使用，逐行显示数据标签。 */
+@media (max-width: 830px) {
+  .customerTable thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .customerTable,
+  .customerTable tbody,
+  .customerTable tr {
+    display: block;
+  }
+  .customerTable tr {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .customerTable tr + tr {
+    margin-top: 12px;
+  }
+  .customerTable td {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 12px;
+    font-size: 13px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    gap: 6px;
+    border: none;
+  }
+  .customerTable td::before {
+    content: attr(data-label);
+    color: var(--sub);
+  }
+  .customerTable td:first-child {
+    background: var(--panel);
+    font-weight: 550;
+    padding-block: 13px;
+  }
+  .customerTable td.sticky {
+    position: static;
+    justify-content: flex-end;
+    gap: 0;
+    border-top: 1px solid var(--line);
+  }
+  .customerTable td.sticky button {
+    min-height: 36px;
+  }
+  .customerTable .usageBar {
+    display: none;
+  }
+  .customerTable .scopeList {
+    min-width: 0;
+  }
+  .customerTable .keySummary {
+    text-align: right;
+  }
+  .customerTable .keySummary small {
+    font-size: 12px;
+  }
+  .work .tableWrap:has(.customerTable) {
+    max-height: none;
+  }
+}
+
+.trialKey {
+  position: relative;
+}
+.trialKey .ant-btn {
+  position: absolute;
+  right: 0;
+  top: -2px;
+  padding: 0 2px;
+  font-size: 13px;
+}
+.trialForm .modelNotice {
+  margin: -8px 0 12px;
+  font-size: 13px;
+  color: var(--accent);
+}
+@media (max-width: 345px) {
+  .trialKey .ant-btn {
+    position: static;
+    margin: -8px 0 14px;
+  }
+}
+
+/* 报价版本紧随商家编号，详情使用请求快照，停用商家后仍可查看。 */
+.quoteLink {
+  display: grid;
+  gap: 2px;
+  justify-items: start;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.quoteLink .ant-btn {
+  padding-inline: 0;
+  height: 22px;
+  font-size: 12px;
+}
+.quoteDetails dl {
+  margin: 14px 0;
+}
+.quoteDetails dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+.quoteDetails dt,
+.quoteDetails p {
+  color: var(--sub);
+  font-size: 13px;
+}
+.quoteDetails dd {
+  margin: 0;
+  font-weight: 550;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 830px) {
+  .quoteLink {
+    justify-items: end;
+  }
+  .quoteLink .ant-btn {
+    min-height: 30px;
+  }
+}

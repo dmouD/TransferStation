@@ -7,6 +7,7 @@ import {
   Input,
   InputNumber,
   Modal,
+  Radio,
   Select,
   Switch,
 } from "antd";
@@ -29,6 +30,8 @@ export interface Action {
   extra?: Row;
   description?: string;
   danger?: boolean;
+  /** 仅密钥创建和授权编辑使用。空数组允许全部，未设置时不提交授权字段。 */
+  modelScope?: string[];
 }
 
 /** 资金和发码操作禁用重复提交。接口不可用时保留输入，只有确认成功才丢弃敏感数据。 */
@@ -36,14 +39,24 @@ export function Editor({
   action,
   close,
   refresh,
+  prices,
 }: {
   action: Action;
   close: () => void;
   refresh: () => void;
+  prices: Row[];
 }) {
   const [busy, setBusy] = useState(false),
     [secret, setSecret] = useState("");
   const { message } = App.useApp();
+  // “全部”必须显式选择。清空多选框不能把受限密钥意外升级为可调用全部模型。
+  const [models, setModels] = useState(action.modelScope ?? []);
+  const [limited, setLimited] = useState(models.length > 0);
+  const [market, setMarket] = useState(action.initial?.market === true);
+  const live = new Set(prices.map((row) => String(row.model)));
+  const available = Array.from(
+    new Set([...live, ...(action.modelScope ?? [])]),
+  );
   const values: Row = {};
   for (const [name, , kind] of action.fields) {
     const val = action.initial?.[name];
@@ -55,6 +68,16 @@ export function Editor({
     setBusy(true);
     try {
       const body: Row = { ...action.extra };
+      if (action.modelScope) {
+        if (limited && !models.length) throw new Error("请至少选择一个模型");
+        body.models = limited ? models : [];
+        // 仅在主动切换计费模式时提交，旧表单或另一窗口调整权限不会重置已选模式。
+        if (
+          market !== (action.initial?.market === true) ||
+          (action.path === "account/create" && market)
+        )
+          body.market = market;
+      }
       for (const [name, , type] of action.fields) {
         const v = form[name];
         if (v == null || v === "") continue;
@@ -141,6 +164,59 @@ export function Editor({
             )}
           </Form.Item>
         ))}
+        {action.modelScope && (
+          <>
+            <Form.Item
+              label="计费方式"
+              extra={
+                market
+                  ? "仅在已订阅商家中比较同一模型的最高预留。没有合格报价时停止调用，续聊沿用原商家。"
+                  : "按模型价格页的标准价结算，商家订阅不会影响此密钥。"
+              }
+            >
+              <Radio.Group
+                value={market}
+                onChange={(e) => setMarket(e.target.value)}
+              >
+                <Radio value={false}>平台标准价</Radio>
+                <Radio value={true}>跨商家自动比价</Radio>
+              </Radio.Group>
+            </Form.Item>
+            <Form.Item
+              label="模型权限"
+              extra={
+                limited
+                  ? "按完整模型 ID 授权，最多 100 个。下架期间无法调用。"
+                  : "包含以后新上架的模型。"
+              }
+            >
+              <Radio.Group
+                value={limited}
+                onChange={(e) => setLimited(e.target.value)}
+              >
+                <Radio value={false}>全部开放模型</Radio>
+                <Radio value={true}>指定模型</Radio>
+              </Radio.Group>
+            </Form.Item>
+            {limited && (
+              <Form.Item label="允许调用的模型" required>
+                <Select
+                  mode="multiple"
+                  aria-label="允许调用的模型"
+                  value={models}
+                  onChange={setModels}
+                  maxCount={100}
+                  placeholder="搜索并选择模型"
+                  notFoundContent="没有可选模型"
+                  options={available.map((value) => ({
+                    value,
+                    label: live.has(value) ? value : value + "（已下架）",
+                  }))}
+                />
+              </Form.Item>
+            )}
+          </>
+        )}
         <div className="end">
           <Button disabled={busy} onClick={close}>
             取消
@@ -164,6 +240,7 @@ export const createKey: Action = {
   title: "创建密钥",
   path: "account/create",
   initial: { quota: 0 },
+  modelScope: [],
   fields: [
     ["name", "名称"],
     ["quota", "累计消费上限（元，0 为不限）", "money"],
@@ -203,6 +280,37 @@ export function modelEditor(row?: Row): Action {
           buyoutput: row.buy_output,
         }
       : { currency: "CNY", fx: 1000000, active: false },
+  };
+}
+
+/** 商家报价复用标准单价和采购字段。型号上限由服务端从标准版本取得，更新时商家和型号锁定。 */
+export function offerEditor(
+  provider: string,
+  models: string[],
+  row?: Row,
+): Action {
+  const base = modelEditor(row);
+  const model: Field[] = row ? [] : [["model", "已发布的模型", models]];
+  return {
+    ...base,
+    title: row ? "更新报价" : "新增报价",
+    path: "admin/offer",
+    description:
+      provider +
+      (row ? " · " + row.model : "") +
+      "。单价按百万 Token 填写，上限沿用标准型号。关闭销售并保存即可下架。",
+    extra: row ? { provider, model: row.model } : { provider },
+    fields: [
+      ...model,
+      ...priceFields.filter(
+        ([name]) => !["model", "contextlimit", "outputlimit"].includes(name),
+      ),
+    ],
+    initial: {
+      ...base.initial,
+      active: row?.offered ?? false,
+      ...(!row && models.length === 1 ? { model: models[0] } : {}),
+    },
   };
 }
 

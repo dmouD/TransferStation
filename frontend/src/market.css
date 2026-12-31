@@ -1,0 +1,346 @@
+/* 商家市场沿用工作区色板和响应式表格。金额与状态同时展示，避免仅靠底色表示候选资格。 */
+.marketTitle,
+.merchantRow,
+.merchantName,
+.merchantSearch,
+.merchantTools,
+.merchantModelLinks,
+.subscribed {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.marketTitle,
+.merchantRow {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.marketTitle {
+  margin-bottom: 20px;
+}
+.marketTitle p,
+.merchantCards p,
+.marketBlank p,
+.keyHint {
+  color: var(--sub);
+  font-size: 14px;
+}
+.marketTitle small {
+  margin-inline-start: 6px;
+  font-weight: 400;
+}
+.marketTitle a,
+.keyHint a,
+.trialForm .note a,
+.comparison .note a,
+.prices .note a {
+  color: var(--accent);
+}
+.marketTitle a svg {
+  vertical-align: -2px;
+}
+.work .keyHint {
+  margin: 0 0 16px;
+}
+.comparison {
+  scroll-margin-top: 18px;
+}
+.comparisonControls {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.45fr) minmax(128px, 0.9fr) auto minmax(
+      205px,
+      1.4fr
+    );
+  gap: 14px;
+  align-items: end;
+  margin-bottom: 20px;
+}
+.comparisonControls label {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--sub);
+}
+.comparison :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 14px;
+  padding-inline: 10px;
+}
+.comparison .marketTitle select {
+  width: auto;
+  max-width: 100%;
+}
+.comparison input:disabled {
+  color: var(--sub);
+  background: var(--panel);
+}
+.comparison input[aria-invalid="true"] {
+  border-color: var(--warning);
+}
+.comparisonControls .compactOnly {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  height: 38px;
+}
+.comparison .winner {
+  background: var(--tint);
+  padding: 10px 14px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.winner small {
+  color: var(--accent);
+  font-size: 12px;
+}
+.winner strong {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 550;
+}
+.winner b {
+  color: var(--accent);
+}
+.compareTable strong {
+  font-weight: 550;
+}
+.compareTable .preferred td {
+  background: color-mix(in srgb, var(--tint) 55%, var(--surface));
+}
+.compareTable .preferred strong {
+  color: var(--accent);
+}
+.subscribed {
+  display: inline-flex;
+  font-size: 13px;
+  color: var(--safe);
+  gap: 4px;
+}
+.comparison .note {
+  font-size: 13px;
+  line-height: 1.8;
+  color: var(--sub);
+  margin: 14px 0 0;
+}
+.merchantCards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 16px;
+}
+.merchantCards article {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 18px;
+  overflow-wrap: anywhere;
+}
+.merchantCards p {
+  margin: 0;
+  white-space: pre-line;
+}
+.merchantIcon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  background: var(--tint);
+  color: var(--accent);
+  border-radius: 11px;
+}
+.merchantName {
+  flex: 1;
+}
+.merchantName strong {
+  display: block;
+  font-weight: 600;
+}
+.merchantName small {
+  display: block;
+}
+.merchantTools,
+.merchantModelLinks {
+  margin-top: auto;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.merchantModelLinks button {
+  border: none;
+  cursor: pointer;
+  background: var(--panel);
+  color: var(--sub);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 9px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.merchantModelLinks button:is([aria-pressed="true"], :hover) {
+  background: var(--tint);
+  color: var(--accent);
+}
+.merchantModelLinks button:focus-visible,
+.comparison :is(input, select):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.marketBlank {
+  padding-block: 54px;
+  text-align: center;
+}
+.marketBlank svg {
+  margin-bottom: 10px;
+  color: var(--accent);
+}
+.marketBlank p {
+  max-width: 510px;
+  margin: 8px auto 0;
+}
+.merchantSearch {
+  max-width: 100%;
+  gap: 8px;
+}
+.merchantSearch .ant-input-affix-wrapper {
+  width: 190px;
+  min-width: 0;
+}
+@media (max-width: 1110px) {
+  .comparisonControls {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+  }
+  .comparisonControls .winner {
+    grid-column: 1/-1;
+    grid-row: 3;
+  }
+  .comparisonControls .compactOnly {
+    height: auto;
+    grid-column: 1/-1;
+  }
+}
+@media (max-width: 600px) {
+  .merchantSearch {
+    width: 100%;
+  }
+  .merchantSearch .ant-input-affix-wrapper {
+    flex: 1;
+  }
+  .merchantCards article {
+    padding: 14px;
+  }
+  .merchantName {
+    gap: 8px;
+  }
+  .marketTitle,
+  .merchantRow {
+    gap: 10px;
+  }
+  .comparisonControls {
+    gap: 12px;
+    grid-template-columns: 1fr auto;
+  }
+  .comparisonControls label:first-child {
+    grid-column: 1/-1;
+  }
+  .comparisonControls .compactOnly {
+    grid-column: 2;
+    align-self: end;
+    height: 38px;
+  }
+  .comparisonControls input {
+    font-size: 16px;
+  }
+  .compareTable td:first-child strong {
+    flex: 1;
+    text-align: right;
+  }
+  .merchantModelLinks button,
+  .compareTable button {
+    min-height: 36px;
+  }
+}
+.marketContent {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 22px;
+  min-width: 0;
+}
+.marketContent[aria-busy="true"] {
+  opacity: 0.65;
+}
+
+.compareActions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.comparison .compareNotice {
+  font-size: 13px;
+  margin: 0 0 14px;
+  color: var(--warning);
+}
+.comparison .checked {
+  color: var(--safe);
+}
+@media (max-width: 420px) {
+  .compareActions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  }
+  .compareActions .ant-btn {
+    padding-inline: 8px;
+    gap: 4px;
+  }
+}
+
+/* 金额预览只说明同一种预计用量的价格。用不同的文字和颜色区分最低估价与正式的预留选择。 */
+.marketEstimate > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  color: var(--accent);
+  border: 0;
+  padding: 3px 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+.marketEstimate > button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.marketEstimate > p {
+  font-size: 13px;
+  color: var(--sub);
+  margin: 0 0 10px;
+}
+.compareTable .estimatedBest {
+  color: var(--safe);
+  font-weight: 600;
+}
+@media (min-width: 1081px) and (max-width: 1180px) {
+  .marketEstimate .estimateBox {
+    gap: 10px;
+    padding: 14px;
+  }
+}

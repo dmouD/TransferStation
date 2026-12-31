@@ -10,6 +10,7 @@ interface AuthProps {
   mode: string;
   info: PublicInfo;
   done: () => Promise<void>;
+  destination: string;
 }
 
 /** 保留弹窗和遮罩，仅替换表单。切换后聚焦新标题，避免键盘焦点随旧链接丢失。 */
@@ -68,7 +69,13 @@ function measureFields(node: HTMLDivElement | null) {
 }
 
 /** 每种模式使用独立表单实例。仅本地邮件替身会返回可直接填入表单的验证码。 */
-function AuthStep({ mode, info, done, title }: AuthProps & { title: string }) {
+function AuthStep({
+  mode,
+  info,
+  done,
+  title,
+  destination,
+}: AuthProps & { title: string }) {
   const { message } = App.useApp();
   const [form] = Form.useForm();
   // 切换模式后丢弃迟到的通知、验证码和跳转。已提交的写操作仍由服务端决定结果，不自动重放。
@@ -113,7 +120,7 @@ function AuthStep({ mode, info, done, title }: AuthProps & { title: string }) {
       if (!active.current) return;
       if (login) {
         await done();
-        if (active.current) location.hash = "overview";
+        if (active.current) location.hash = destination;
       } else {
         message.success(title + "成功，请登录");
         location.hash = "login";

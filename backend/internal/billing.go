@@ -11,16 +11,17 @@ import (
 
 // price 的销售价为微元/百万 Token。采购价按币种百万分之一计，汇率 fx 为微元/采购币种单位。
 type price struct {
+	Provider                                                  string // 空串对应标准密钥，非空时取已锁定报价版本的商家编号。
 	ID                                                        int
 	Input, Cached, Output, BuyInput, BuyCached, BuyOutput, FX int64
 	ContextLimit, OutputLimit                                 int
 	Compact                                                   bool
 }
 
-const priceCols = "p.id,p.input,p.cached,p.output,p.buy_input,p.buy_cached,p.buy_output,p.fx,p.context_limit,p.output_limit,p.compact"
+const priceCols = "p.id,p.input,p.cached,p.output,p.buy_input,p.buy_cached,p.buy_output,p.fx,p.context_limit,p.output_limit,p.compact,coalesce(p.provider,'')"
 
 func (p *price) fields() []any {
-	return []any{&p.ID, &p.Input, &p.Cached, &p.Output, &p.BuyInput, &p.BuyCached, &p.BuyOutput, &p.FX, &p.ContextLimit, &p.OutputLimit, &p.Compact}
+	return []any{&p.ID, &p.Input, &p.Cached, &p.Output, &p.BuyInput, &p.BuyCached, &p.BuyOutput, &p.FX, &p.ContextLimit, &p.OutputLimit, &p.Compact, &p.Provider}
 }
 
 // usage 缓存已包含在输入 Token 内。nil 表示缺失明细，不能把缺失的输入或输出视作零用量。
@@ -67,7 +68,10 @@ func ledger(ctx context.Context, tx pgx.Tx, uid int, delta, hold int64, kind, re
 // reserve 先锁钱包再更新密钥限额，结算沿用同一锁顺序。任一步失败都撤销冻结，提交成功后才能向上游发送。
 // 无法从前序响应、图片或工具历史可靠推断实际 Token，统一用模型上下文上限预留输入费。
 func (s *Server) reserve(ctx context.Context, k identity, id, model, path string, p price, output int) error {
-	maxFee, err := quote(usage{int64(p.ContextLimit), 0, int64(output)}, p.Input, p.Cached, p.Output, k.multiplier, 10000)
+	if k.market != (p.Provider != "") || k.market && s.providerKeys[p.Provider] == "" {
+		return fail(409, "商家配置或计费模式已变更")
+	}
+	maxFee, err := p.maximumFee(output, k.multiplier)
 	if err != nil {
 		return err
 	}
@@ -75,12 +79,21 @@ func (s *Server) reserve(ctx context.Context, k identity, id, model, path string
 		if err := ledger(ctx, tx, k.uid, 0, maxFee, "hold", id, ""); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, "UPDATE api_keys SET held=held+$2,last_used=now() WHERE id=$1 AND active AND NOT deleted AND (quota=0 OR spent+held+$2<=quota) AND EXISTS(SELECT FROM users WHERE id=api_keys.uid AND NOT banned)", k.key, maxFee)
+		// 身份读取和预扣之间可能刚收窄权限。随密钥行更新再次校验，失败将钱包冻结及流水一起回滚。
+		tag, err := tx.Exec(ctx, `UPDATE api_keys SET held=held+$2,last_used=now()
+ WHERE id=$1 AND uid=$3 AND active AND NOT deleted AND (quota=0 OR spent+held+$2<=quota)
+ AND market=$5 AND (cardinality(allowed_models)=0 OR $4=ANY(allowed_models))
+ AND EXISTS(SELECT FROM users WHERE id=api_keys.uid AND NOT banned)`, k.key, maxFee, k.uid, model, k.market)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
-			return fail(403, "密钥已停用或剩余额度不足")
+			return fail(403, "密钥已停用、模型未授权或剩余额度不足")
+		}
+		if k.market {
+			if err := checkOffer(ctx, tx, k.uid, model, p); err != nil {
+				return err
+			}
 		}
 		_, err = tx.Exec(ctx, "INSERT INTO requests(id,uid,key_id,price_id,multiplier,model,endpoint) VALUES($1,$2,$3,$4,$5,$6,$7)", id, k.uid, k.key, p.ID, k.multiplier, model, path)
 		if err != nil {
@@ -126,7 +139,9 @@ func (s *Server) finish(ctx context.Context, id string, o outcome, actor int) er
 		}
 		if o.response != "" {
 			// 同一上游编号若出现第二个所有者，将归属置空，避免可疑响应被任何客户继续引用。
-			_, err = tx.Exec(ctx, "INSERT INTO response_bindings(digest,uid,model) VALUES($1,$2,$3) ON CONFLICT(digest) DO UPDATE SET uid=NULL WHERE response_bindings.uid IS DISTINCT FROM excluded.uid OR response_bindings.model<>excluded.model", s.digest("response", o.response), uid, model)
+			_, err = tx.Exec(ctx, `INSERT INTO response_bindings(digest,uid,model,provider) VALUES($1,$2,$3,NULLIF($4::text,''))
+ ON CONFLICT(digest) DO UPDATE SET uid=NULL WHERE response_bindings.uid IS DISTINCT FROM excluded.uid
+ OR response_bindings.model<>excluded.model OR response_bindings.provider IS DISTINCT FROM excluded.provider`, s.digest("response", o.response), uid, model, p.Provider)
 			if err != nil {
 				return err
 			}
