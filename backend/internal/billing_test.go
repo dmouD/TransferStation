@@ -39,11 +39,29 @@ func TestInspect(t *testing.T) {
 		{`{"type":"response.completed","response":{"id":"r","usage":{"output_tokens":2}}}`, true, false},
 		{`{"type":"response.completed","response":{"id":"r","usage":{"input_tokens":5,"output_tokens":2,"input_tokens_details":{"cached_tokens":9}}}}`, true, false},
 		{`{"type":"error"}`, true, false},
+		{`{"type":"error","response":{"id":"r","usage":{"input_tokens":2,"output_tokens":1}}}`, true, false},
+		{`{"type":"response.failed","response":{"id":"r","status":"failed","usage":{"input_tokens":2,"output_tokens":1}}}`, true, true},
+		{`{"type":"response.completed","response":{"id":"r","status":"in_progress","usage":{"input_tokens":2,"output_tokens":1}}}`, true, false},
+		{`{"type":"response.incomplete","response":{"id":"r","status":"completed","usage":{"input_tokens":2,"output_tokens":1}}}`, true, false},
 		{`[DONE]`, false, false},
 	} {
 		var out outcome
 		if inspect([]byte(tc.data), &out, true) != tc.terminal || (out.meter != nil) != tc.meter {
 			t.Errorf("事件解析异常 %s", tc.data)
 		}
+	}
+}
+
+// TestJSONStatus 兼容未带状态的 Compact 结果，拒绝对排队中、执行中或无法识别的状态自动计费。
+func TestJSONStatus(t *testing.T) {
+	for _, status := range []string{"queued", "in_progress", "unknown"} {
+		var o outcome
+		if inspect([]byte(`{"id":"temp","status":"`+status+`","usage":{"input_tokens":1,"output_tokens":2}}`), &o, false) || o.response != "" || o.meter != nil {
+			t.Fatalf("错误采纳了状态 %s 的用量或续聊归属", status)
+		}
+	}
+	var o outcome
+	if !inspect([]byte(`{"id":"compact","usage":{"input_tokens":1,"output_tokens":2}}`), &o, false) || o.response != "compact" || o.meter == nil {
+		t.Fatal("无 status 的 Compact 响应仍应正常识别")
 	}
 }

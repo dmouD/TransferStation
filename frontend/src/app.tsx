@@ -35,6 +35,7 @@ import {
   LogOut,
   Menu,
   Network,
+  Route,
   PanelTop,
   Receipt,
   RefreshCw,
@@ -66,6 +67,7 @@ import { Records } from "./records";
 import { Playground } from "./playground";
 import { UsageReport } from "./usage";
 import { Market } from "./market";
+import { AdminRoutes } from "./adminRoutes";
 import "./workspace.css";
 import "./function-motion.css";
 
@@ -91,6 +93,7 @@ const operations: Nav[] = [
   ["codes", "兑换码管理", Ticket],
   ["prices", "模型管理", SlidersHorizontal, "模型与渠道"],
   ["providers", "商家管理", Store],
+  ["routes", "上游调度", Route],
   ["versions", "价格历史", History],
   ["channel", "上游渠道", Network],
   ["requests", "请求日志", ChartColumn, "用量与对账"],
@@ -427,6 +430,8 @@ function Dashboard({
             <Overview profile={profile} edit={edit} />
           ) : table === "summary" ? (
             <Summary revision={revision} />
+          ) : admin && table === "routes" ? (
+            <AdminRoutes key={revision} />
           ) : table === "providers" ? (
             <Market
               admin={admin}
@@ -514,7 +519,12 @@ function Dashboard({
               )}
               {admin && table === "channel" && (
                 <Alert
-                  title="网关只连接部署时指定的 RouterAPI。请在 RouterAPI 中管理主备渠道、模型和账号。"
+                  title={
+                    <>
+                      此开关影响所有模型的新请求。单独管理线路请前往
+                      <a href="#admin/routes">上游调度</a>。
+                    </>
+                  }
                   type="info"
                 />
               )}
@@ -529,7 +539,7 @@ function Dashboard({
                 heading={
                   !admin && table === "keys" ? (
                     <p className="keyHint">
-                      在「模型权限」中可切换计费方式。自动比价只使用
+                      在「模型权限」里设置计费方式和路由策略。商家模式只使用
                       <a href="#providers">已订阅商家</a>的报价。
                     </p>
                   ) : undefined

@@ -11,7 +11,8 @@ import (
 
 // price 的销售价为微元/百万 Token。采购价按币种百万分之一计，汇率 fx 为微元/采购币种单位。
 type price struct {
-	Provider                                                  string // 空串对应标准密钥，非空时取已锁定报价版本的商家编号。
+	decision                                                  routeDecision // 内部选路快照，与本次选择的报价一起进入预扣，绝不序列化线路密钥。
+	Provider                                                  string        // 空串对应标准密钥，非空时取已锁定报价版本的商家编号。
 	ID                                                        int
 	Input, Cached, Output, BuyInput, BuyCached, BuyOutput, FX int64
 	ContextLimit, OutputLimit                                 int
@@ -65,37 +66,67 @@ func ledger(ctx context.Context, tx pgx.Tx, uid int, delta, hold int64, kind, re
 	return err
 }
 
-// reserve 先锁钱包再更新密钥限额，结算沿用同一锁顺序。任一步失败都撤销冻结，提交成功后才能向上游发送。
+// reserve 先复查续聊绑定、再锁钱包和密钥，结算沿用同一锁顺序。任一步失败都撤销冻结，提交成功后才能向上游发送。
 // 无法从前序响应、图片或工具历史可靠推断实际 Token，统一用模型上下文上限预留输入费。
 func (s *Server) reserve(ctx context.Context, k identity, id, model, path string, p price, output int) error {
-	if k.market != (p.Provider != "") || k.market && s.providerKeys[p.Provider] == "" {
+	d := p.decision
+	if k.market != (p.Provider != "") || d.route.Provider != "" && d.route.Provider != poolName(p.Provider) {
 		return fail(409, "商家配置或计费模式已变更")
 	}
 	maxFee, err := p.maximumFee(output, k.multiplier)
 	if err != nil {
 		return err
 	}
+	if k.market && (!k.policy.rule(model).permits(p, k.multiplier) || !k.policy.allowAmount(maxFee)) {
+		return fail(403, "报价超出密钥路由限制")
+	}
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		// 预检期间可能有另一个请求返回了相同编号并撤销归属。先共享锁定仍然唯一且未过期的绑定，
+		// 再更新钱包，与 finish 的响应归属、钱包、密钥顺序一致。冲突时不留任何冻结或推理。
+		if d.previousDigest != "" {
+			var ok bool
+			err := tx.QueryRow(ctx, `SELECT true FROM response_bindings WHERE digest=$1 AND uid=$2 AND model=$3
+ AND coalesce(provider,'')=$4 AND coalesce(route_id,'')=$5 AND route_generation=$6
+ AND created>now()-interval '30 days' FOR SHARE`, d.previousDigest, k.uid, model, p.Provider, d.route.ID, d.route.Generation).Scan(&ok)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fail(409, "前序响应归属已变化，请开启新对话")
+			}
+			if err != nil {
+				return err
+			}
+		}
 		if err := ledger(ctx, tx, k.uid, 0, maxFee, "hold", id, ""); err != nil {
 			return err
 		}
 		// 身份读取和预扣之间可能刚收窄权限。随密钥行更新再次校验，失败将钱包冻结及流水一起回滚。
 		tag, err := tx.Exec(ctx, `UPDATE api_keys SET held=held+$2,last_used=now()
  WHERE id=$1 AND uid=$3 AND active AND NOT deleted AND (quota=0 OR spent+held+$2<=quota)
- AND market=$5 AND (cardinality(allowed_models)=0 OR $4=ANY(allowed_models))
- AND EXISTS(SELECT FROM users WHERE id=api_keys.uid AND NOT banned)`, k.key, maxFee, k.uid, model, k.market)
+ AND market=$5 AND routing_revision=$6 AND (cardinality(allowed_models)=0 OR $4=ANY(allowed_models))
+ AND EXISTS(SELECT FROM pricing_groups g WHERE g.id=api_keys.group_id AND g.multiplier=$7)
+ AND EXISTS(SELECT FROM users WHERE id=api_keys.uid AND NOT banned)`, k.key, maxFee, k.uid, model, k.market, k.revision, k.multiplier)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
-			return fail(403, "密钥已停用、模型未授权或剩余额度不足")
+			return fail(403, "密钥权限、策略已变更或剩余额度不足")
 		}
 		if k.market {
 			if err := checkOffer(ctx, tx, k.uid, model, p); err != nil {
 				return err
 			}
+		} else if err := checkStandard(ctx, tx, model, p.ID); err != nil {
+			return err
 		}
-		_, err = tx.Exec(ctx, "INSERT INTO requests(id,uid,key_id,price_id,multiplier,model,endpoint) VALUES($1,$2,$3,$4,$5,$6,$7)", id, k.uid, k.key, p.ID, k.multiplier, model, path)
+		// 先于发出 POST 再核实所选线路的修订号。管理员先提交停用或轮换时，本次冻结全部回滚。
+		// 此后即使管理员再次修改线路，已预扣的请求仍只使用同一份授权快照发送一次。
+		if d.route.Key == "" || d.route.Provider != poolName(p.Provider) {
+			return fail(409, "上游授权已变化")
+		}
+		if err := s.checkRoute(ctx, tx, d.route); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO requests(id,uid,key_id,price_id,multiplier,model,endpoint,route_id,route_generation,route_strategy,route_reason,route_revision,route_switched)
+ VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8::text,''),$9,$10,$11,$12,$13)`, id, k.uid, k.key, p.ID, k.multiplier, model, path, d.route.ID, d.route.Generation, d.strategy, d.reason, d.route.Revision, d.switched)
 		if err != nil {
 			return err
 		}
@@ -110,12 +141,22 @@ type outcome struct {
 	upstream, response string
 	meter              *usage
 	reject, expired    bool
+	publicModel        string // 启用别名映射时只重写协议中的模型字段，客户内容保持原样。
+	limited            bool   // 达到输出上限或内容过滤导致的正常截断，不归因于线路故障。
 }
 
 // finish 以请求行锁串行化直播结算、管理员核对与超时释放。已终结记录幂等返回，不再扣款。
 // 进程退出时未写完的事务会回滚，保留 pending 供后台恢复，绝不通过重发推理来找回用量。
 func (s *Server) finish(ctx context.Context, id string, o outcome, actor int) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	_, err := s.finishWithSignal(ctx, id, o, actor)
+	return err
+}
+
+// finishWithSignal 在核验冻结额后确定线路信号，确保商家质量统计和被动冷却使用同一结果。
+// 人工核对与后台释放没有新的技术信号，已完成的请求不会重复增加或清空故障计数。
+func (s *Server) finishWithSignal(ctx context.Context, id string, o outcome, actor int) (*bool, error) {
+	var signal *bool
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		var p price
 		var uid, key int
 		var held, ratio int64
@@ -139,13 +180,16 @@ func (s *Server) finish(ctx context.Context, id string, o outcome, actor int) er
 		}
 		if o.response != "" {
 			// 同一上游编号若出现第二个所有者，将归属置空，避免可疑响应被任何客户继续引用。
-			_, err = tx.Exec(ctx, `INSERT INTO response_bindings(digest,uid,model,provider) VALUES($1,$2,$3,NULLIF($4::text,''))
+			_, err = tx.Exec(ctx, `INSERT INTO response_bindings(digest,uid,model,provider,route_id,route_generation)
+ SELECT $1,$2,$3,NULLIF($4::text,''),route_id,route_generation FROM requests WHERE id=$5
  ON CONFLICT(digest) DO UPDATE SET uid=NULL WHERE response_bindings.uid IS DISTINCT FROM excluded.uid
- OR response_bindings.model<>excluded.model OR response_bindings.provider IS DISTINCT FROM excluded.provider`, s.digest("response", o.response), uid, model, p.Provider)
+ OR response_bindings.model<>excluded.model OR response_bindings.provider IS DISTINCT FROM excluded.provider
+ OR response_bindings.route_id IS DISTINCT FROM excluded.route_id OR response_bindings.route_generation<>excluded.route_generation`, s.digest("response", o.response), uid, model, p.Provider, id)
 			if err != nil {
 				return err
 			}
 		}
+		signal = o.signal()
 		var fee, cost int64
 		var in, cache, out, knownCost any
 		state = "review"
@@ -170,6 +214,9 @@ func (s *Server) finish(ctx context.Context, id string, o outcome, actor int) er
 				if actor != 0 {
 					return fail(409, "费用超过原冻结额")
 				}
+				if o.status != 0 && o.status != 499 {
+					signal = new(bool)
+				}
 				fee = 0
 			}
 		}
@@ -187,7 +234,8 @@ func (s *Server) finish(ctx context.Context, id string, o outcome, actor int) er
 				}
 			}
 		}
-		_, err = tx.Exec(ctx, "UPDATE requests SET state=$2,status=COALESCE(NULLIF($3::int,0),status),elapsed=COALESCE(NULLIF($4::int,0),elapsed),upstream_id=COALESCE(NULLIF($5::text,''),upstream_id),input=$6,cached=$7,output=$8,fee=$9,cost=$10 WHERE id=$1", id, state, o.status, o.elapsed, o.upstream, in, cache, out, fee, knownCost)
+		_, err = tx.Exec(ctx, "UPDATE requests SET state=$2,status=COALESCE(NULLIF($3::int,0),status),elapsed=COALESCE(NULLIF($4::int,0),elapsed),upstream_id=COALESCE(NULLIF($5::text,''),upstream_id),input=$6,cached=$7,output=$8,fee=$9,cost=$10,route_ok=coalesce(route_ok,$11) WHERE id=$1", id, state, o.status, o.elapsed, o.upstream, in, cache, out, fee, knownCost, signal)
 		return err
 	})
+	return signal, err
 }

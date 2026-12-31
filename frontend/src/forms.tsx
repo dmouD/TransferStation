@@ -13,6 +13,13 @@ import {
 } from "antd";
 import { api, decimal, micros, type Row } from "./api";
 import { Secret } from "./common";
+import {
+  defaultRouting,
+  draftRouting,
+  validateRouting,
+  type Routing,
+} from "./routing";
+import { RoutingEditor } from "./routingEditor";
 
 /** 字段顺序也是键盘遍历顺序。金额编辑为十进制字符串，提交时才转换成整数。 */
 export type Field = [
@@ -32,6 +39,8 @@ export interface Action {
   danger?: boolean;
   /** 仅密钥创建和授权编辑使用。空数组允许全部，未设置时不提交授权字段。 */
   modelScope?: string[];
+  /** 市场传入正在预览的规则，已有密钥传入服务端快照。切回标准价只暂停这些设置。 */
+  routing?: Routing;
 }
 
 /** 资金和发码操作禁用重复提交。接口不可用时保留输入，只有确认成功才丢弃敏感数据。 */
@@ -53,6 +62,9 @@ export function Editor({
   const [models, setModels] = useState(action.modelScope ?? []);
   const [limited, setLimited] = useState(models.length > 0);
   const [market, setMarket] = useState(action.initial?.market === true);
+  const [draft, setDraft] = useState(() => draftRouting(action.routing));
+  const policy =
+    market && action.modelScope ? validateRouting(draft) : undefined;
   const live = new Set(prices.map((row) => String(row.model)));
   const available = Array.from(
     new Set([...live, ...(action.modelScope ?? [])]),
@@ -67,7 +79,7 @@ export function Editor({
     if (busy) return;
     setBusy(true);
     try {
-      const body: Row = { ...action.extra };
+      const body: Record<string, unknown> = { ...action.extra };
       if (action.modelScope) {
         if (limited && !models.length) throw new Error("请至少选择一个模型");
         body.models = limited ? models : [];
@@ -77,6 +89,27 @@ export function Editor({
           (action.path === "account/create" && market)
         )
           body.market = market;
+        // 只改模型或暂时切回标准价都不重写原规则。所有权限编辑均携带当时看到的版本，
+        // 由服务端拒绝另一窗口已提交的旧快照。冲突后保留表单，用户可关闭并刷新后重试。
+        const revision = action.initial?.routing_revision;
+        if (
+          action.path === "account/key-models" &&
+          typeof revision === "number" &&
+          Number.isSafeInteger(revision)
+        )
+          body.routing_revision = revision;
+        if (policy) {
+          if (!policy.routing) throw new Error(policy.error);
+          const creating = action.path === "account/create";
+          const changed = creating
+            ? !defaultRouting(policy.routing)
+            : JSON.stringify(policy.routing) !== JSON.stringify(action.routing);
+          if (changed) {
+            body.routing = policy.routing;
+            if (!creating && body.routing_revision == null)
+              throw new Error("未取得路由版本，请关闭并刷新密钥列表");
+          }
+        }
       }
       for (const [name, , type] of action.fields) {
         const v = form[name];
@@ -170,7 +203,7 @@ export function Editor({
               label="计费方式"
               extra={
                 market
-                  ? "仅在已订阅商家中比较同一模型的最高预留。没有合格报价时停止调用，续聊沿用原商家。"
+                  ? "只使用已订阅商家。没有合格报价时停止调用，续聊沿用原商家和原线路。"
                   : "按模型价格页的标准价结算，商家订阅不会影响此密钥。"
               }
             >
@@ -214,6 +247,14 @@ export function Editor({
                   }))}
                 />
               </Form.Item>
+            )}
+            {policy && (
+              <RoutingEditor
+                value={draft}
+                onChange={setDraft}
+                models={limited ? models : available}
+                error={policy.error}
+              />
             )}
           </>
         )}

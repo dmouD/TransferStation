@@ -11,7 +11,7 @@ import {
   type Provider,
 } from "./merchant";
 
-/** 编辑商家时只允许修改元数据和启停状态。新商家从部署清单中选择，防止手工填写地址或凭据。 */
+/** 编辑商家时只修改元数据和启停状态。新商家从服务端已配置的线路池中选择。 */
 function providerEditor(ids: string[], v?: Provider): Action {
   const identity: Action["fields"] = v
     ? []
@@ -21,7 +21,7 @@ function providerEditor(ids: string[], v?: Provider): Action {
     path: "admin/provider",
     description: v
       ? `商家编号 ${v.id}。暂停后保留订阅关系，恢复时已有订阅继续生效。`
-      : "请先确认该编号对应的 RouterAPI 密钥只授权这家商家的商业渠道。",
+      : "请确认该编号下的所有线路均已获准商用，且只归属于这家商家。",
     fields: [
       ...identity,
       ["name", "商家名称"],
@@ -35,7 +35,7 @@ function providerEditor(ids: string[], v?: Provider): Action {
   };
 }
 
-/** 管理视图只做商家资料、报价和只读目录核对。渠道配置与实际调度继续在 RouterAPI 内完成。 */
+/** 管理视图只做商家资料、报价和只读目录核对。线路与凭据由独立的上游调度页管理。 */
 export function AdminMarket({ data, edit }: { data: MarketData; edit: Edit }) {
   const { modal, message } = App.useApp();
   const [checking, setChecking] = useState("");
@@ -67,9 +67,10 @@ export function AdminMarket({ data, edit }: { data: MarketData; edit: Edit }) {
       );
       if (controller.signal.aborted) return;
       modal.info({
-        title: v.name + " · RouterAPI 可用模型",
+        title: v.name + " · 上游可用模型",
         content:
-          result.models.join("、") || "目录为空，请检查该商家的工作空间授权。",
+          result.models.join("、") ||
+          "目录为空，请检查该商家的线路和模型授权。",
       });
     } catch (e) {
       if (!controller.signal.aborted) message.error((e as Error).message);
@@ -85,8 +86,8 @@ export function AdminMarket({ data, edit }: { data: MarketData; edit: Edit }) {
           <div>
             <h3>商家与订阅</h3>
             <p>
-              每家使用独立的 RouterAPI 工作空间密钥。渠道、账号与调度由
-              RouterAPI 管理。
+              先在<a href="#admin/routes">上游调度</a>
+              配置商家专用线路，再按同一编号登记商家并发布报价。
             </p>
           </div>
           <Button
@@ -105,7 +106,7 @@ export function AdminMarket({ data, edit }: { data: MarketData; edit: Edit }) {
             <p>
               {available.length
                 ? "可登记编号 " + available.join("、")
-                : "设置服务端 ROUTER_PROVIDER_KEYS 并重新载入 API 环境，再登记商家和发布报价。"}
+                : "在上游调度新增商家线路后，可在这里登记相应的商家编号。"}
             </p>
           </div>
         ) : (

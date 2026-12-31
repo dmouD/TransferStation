@@ -1,4 +1,4 @@
-# 单机 Linux 部署，复用现有 RouterAPI 和宿主机 Nginx。只将数据库发布到本机回环。
+# 单机 Linux 部署，使用宿主机 Nginx。兼容已有 RouterAPI，独立模式无需另外部署路由服务。
 # 使用 deploy/build.sh 先构建固定版本镜像，发布时保留上一版镜像以便回滚。
 name: transferstation
 services:
@@ -53,9 +53,12 @@ services:
       APP_SECRET: ${APP_SECRET:?需要应用密钥}
       ADMIN_TOTP_SECRET: ${ADMIN_TOTP_SECRET:?需要管理员动态码密钥}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?请配置站点源}
-      ROUTER_URL: ${ROUTER_URL:?请配置 RouterAPI 源}
+      # 服务启动时核验直连配置或旧池凭据；不会把主密钥注入前端构建。
+      UPSTREAM_MASTER_KEY: ${UPSTREAM_MASTER_KEY:-}
+      UPSTREAM_ALLOWED_ORIGINS: ${UPSTREAM_ALLOWED_ORIGINS:-}
+      ROUTER_URL: ${ROUTER_URL:-}
       ROUTER_HOST: ${ROUTER_HOST:-}
-      ROUTER_KEY: ${ROUTER_KEY:?请填写商业工作空间凭据}
+      ROUTER_KEY: ${ROUTER_KEY:-}
       ROUTER_PROVIDER_KEYS: ${ROUTER_PROVIDER_KEYS:-}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}

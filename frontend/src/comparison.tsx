@@ -1,24 +1,43 @@
-/** 商家比价预览对齐网关的预留算法，用户可另行核对可用目录或试算某种用量下的费用。 */
-import { useEffect, useRef, useState } from "react";
+/** 商家报价与路由策略共用预览。用户可免费核对可用目录或试算特定用量下的费用。 */
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Switch } from "antd";
 import { Calculator, Check, KeyRound, ListChecks } from "lucide-react";
-import { api, estimate, money } from "./api";
+import { api, money } from "./api";
 import { EstimateBox, useEstimator } from "./estimator";
 import { createKey } from "./forms";
 import { subscriptionAction, type Edit, type MarketData } from "./merchant";
+import {
+  defaultRouting,
+  draftRouting,
+  readRouting,
+  reasonText,
+  strategyText,
+  type Routing,
+} from "./routing";
+import { RoutingEditor } from "./routingEditor";
+import {
+  availabilityText,
+  marketRouting,
+  rankOffers,
+  skippedText,
+} from "./routePreview";
 
 interface CheckedOffer {
   provider: string;
   price_id: number;
   maximum: number;
+  strategy?: string;
+  reason?: string;
+  skipped?: { provider: string; reason: string }[];
 }
 
-/** 只在用户点按核对时查询 RouterAPI。切换参数、订阅变更或页面卸载会中止查询并作废旧结果。 */
+/** 只在用户点按核对时预检订阅商家。切换参数、修改规则、订阅变更或页面卸载会作废旧结果。 */
 function useOfferCheck(
   data: MarketData,
   model: string,
   output: number,
   compact: boolean,
+  routing?: Routing,
 ) {
   const [checked, setChecked] = useState<{
     offer?: CheckedOffer;
@@ -32,16 +51,21 @@ function useOfferCheck(
       ref.current?.abort();
       ref.current = null;
     };
-  }, [data, model, output, compact]);
+  }, [data, model, output, compact, routing]);
   async function verify() {
-    if (ref.current) return;
+    if (ref.current || !routing) return;
     const ctrl = new AbortController();
     ref.current = ctrl;
     setChecked({ pending: true });
     try {
       const offer = await api<CheckedOffer>(
         "market/compare",
-        { model, output, compact },
+        {
+          model,
+          output,
+          compact,
+          routing: defaultRouting(routing) ? undefined : routing,
+        },
         ctrl.signal,
       );
       if (ctrl.signal.aborted) return;
@@ -68,8 +92,8 @@ function useOfferCheck(
   return { checked, verify };
 }
 
-/** 浏览器只预览本地在售报价，真正发起请求时由网关再次核验目录、订阅和预扣资格。
- * 按完整上下文和本次输出上限用 BigInt 计算，微元同价按 ASCII 编号排序，与 Go 一致。 */
+/** 市场创建的密钥仅授权当前型号。各型号的规则草稿独立保留，预检和创建都只带当前型号。
+ * 本地预览与免费核对都不保价，正式请求仍需网关重新检查权限、订阅、可用线路和预留。 */
 export function Comparison({
   data,
   model,
@@ -86,6 +110,18 @@ export function Comparison({
   const [limit, setLimit] = useState("");
   const [compact, setCompact] = useState(false);
   const [simulate, setSimulate] = useState(false);
+  const [draft, setDraft] = useState(() => draftRouting());
+  const scoped = useMemo(
+    () => ({
+      ...draft,
+      rules: draft.rules.filter((rule) => rule.model === model),
+    }),
+    [draft, model],
+  );
+  const policy = useMemo(
+    () => marketRouting(scoped, data.providers),
+    [scoped, data.providers],
+  );
   const estimator = useEstimator();
   // 切换型号后重置请求上限与能力过滤，保留试算用量和选择框的键盘焦点。
   useEffect(() => {
@@ -101,45 +137,81 @@ export function Comparison({
   const requested = compact || limit === "" ? max : Number(limit);
   const valid =
     Number.isSafeInteger(requested) && requested > 0 && requested <= max;
-  const ranked = offers
-    .filter((p) => !compact || p.compact)
-    .map((p) => ({
-      p,
-      v: merchants.get(p.provider)!,
-      cost: simulate && valid ? estimator.cost(p, requested) : null,
-      amount: valid ? estimate(p, p.context_limit, 0, requested) : 0n,
-    }))
-    .sort((a, b) =>
-      a.amount !== b.amount
-        ? a.amount < b.amount
-          ? -1
-          : 1
-        : a.p.provider < b.p.provider
-          ? -1
-          : 1,
-    );
+  const ranked = rankOffers(
+    offers,
+    policy.routing ?? readRouting(null),
+    model,
+    valid ? requested : 0,
+    compact,
+  ).map((item) => ({
+    ...item,
+    v: merchants.get(item.p.provider)!,
+    cost: simulate && valid ? estimator.cost(item.p, requested) : null,
+  }));
   const cheapest = ranked.reduce<bigint | null>(
     (best, { cost }) =>
       cost !== null && (best === null || cost < best) ? cost : best,
     null,
   );
-  const { checked, verify } = useOfferCheck(data, model, requested, compact);
-  const lowest = valid ? ranked.find((item) => item.v.subscribed) : undefined;
+  const { checked, verify } = useOfferCheck(
+    data,
+    model,
+    requested,
+    compact,
+    policy.routing,
+  );
+  const subscribed = ranked.filter((item) => item.v.subscribed);
+  const eligible =
+    policy.routing && valid ? subscribed.filter((item) => !item.excluded) : [];
+  // 网关始终跳过不支持该模型或接口的商家。线路停用或冷却时只有显式启用故障切换
+  // 才能改选下一家。实时核对有可能发现配置已恢复，仍允许从所有符合限价的报价中核实结果。
+  const supported = eligible.filter((item) => item.availability !== "missing");
+  const candidate = policy.routing?.fallback
+    ? supported.find((item) => item.availability !== "unavailable")
+    : supported[0]?.availability === "unavailable"
+      ? undefined
+      : supported[0];
   const first = checked.offer
-    ? ranked.find((item) => item.p.id === checked.offer?.price_id)
-    : lowest;
+    ? eligible.find((item) => item.p.id === checked.offer?.price_id)
+    : candidate;
+  const previewReason =
+    first && first !== eligible[0]
+      ? "fallback"
+      : policy.routing?.strategy === "quality" && first?.measured
+        ? "quality"
+        : policy.routing?.strategy === "priority" &&
+            first &&
+            first.priority >= 0
+          ? "priority"
+          : "price";
+  const skipped = new Map(
+    checked.offer?.skipped?.map((item) => [
+      item.provider,
+      skippedText(item.reason),
+    ]),
+  );
+  /** 先解释客户可自行调整的输入，再区分没有报价、明确缺少能力与线路暂不可用。 */
+  function noOfferMessage() {
+    if (!valid) return `请输入 1 至 ${max} 的整数`;
+    if (policy.error) return "请先完善路由规则";
+    if (!ranked.length) return "暂无可用报价";
+    if (!subscribed.length) return "请先订阅支持此模型的商家";
+    if (!eligible.length) return "没有符合规则的报价";
+    if (!supported.length) return "没有线路支持当前模型或接口";
+    return policy.routing?.fallback
+      ? "当前没有可用线路"
+      : "首选商家暂无可用线路，未允许切换";
+  }
   return (
     <section className="panel comparison">
       <div className="marketTitle">
         <div>
-          <h3>跨商家自动比价</h3>
-          <p>
-            按相同型号和输出上限比较最高预留，实际费用取决于用量和缓存命中。
-          </p>
+          <h3>跨商家报价与路由</h3>
+          <p>先选模型和路由策略，再核对商家。实际费用取决于用量和缓存命中。</p>
         </div>
         <div className="compareActions">
           <Button
-            disabled={!lowest}
+            disabled={!eligible.length}
             loading={checked.pending}
             onClick={verify}
             icon={<ListChecks size={16} />}
@@ -149,12 +221,13 @@ export function Comparison({
           <Button
             type="primary"
             icon={<KeyRound size={16} />}
-            disabled={!first}
+            disabled={!first || !!checked.pending}
             onClick={() =>
               edit({
                 ...createKey,
                 initial: { quota: 0, market: true },
                 modelScope: [model],
+                routing: policy.routing,
               })
             }
           >
@@ -162,6 +235,21 @@ export function Comparison({
           </Button>
         </div>
       </div>
+      <RoutingEditor
+        value={scoped}
+        providers={data.providers}
+        models={[model]}
+        error={policy.error}
+        onChange={(change) =>
+          setDraft({
+            ...change,
+            rules: [
+              ...draft.rules.filter((rule) => rule.model !== model),
+              ...change.rules,
+            ],
+          })
+        }
+      />
       <div className="comparisonControls">
         <label>
           模型
@@ -203,9 +291,9 @@ export function Comparison({
         <div className="winner" aria-live="polite">
           <small>
             {checked.offer
-              ? "核对时可用 · 预留最低"
+              ? "核对时可用 · " + reasonText(checked.offer.reason || "price")
               : first
-                ? "已订阅商家中预留最低"
+                ? "预览 · " + reasonText(previewReason)
                 : "比价预览"}
           </small>
           {first ? (
@@ -214,13 +302,7 @@ export function Comparison({
               <b>{money(checked.offer?.maximum ?? first.amount)}</b>
             </strong>
           ) : (
-            <strong>
-              {!valid
-                ? `请输入 1 至 ${max} 的整数`
-                : ranked.length
-                  ? "请先订阅支持此模型的商家"
-                  : "暂无可用报价"}
-            </strong>
+            <strong>{noOfferMessage()}</strong>
           )}
         </div>
       </div>
@@ -231,8 +313,17 @@ export function Comparison({
       )}
       {checked.offer && (
         <p className="compareNotice checked" role="status">
-          已核对 RouterAPI
-          目录，未发送推理或扣费。结果按当前订阅计算，实际调用仍需满足密钥权限与额度。
+          已按{strategyText(checked.offer.strategy || policy.routing?.strategy)}
+          核对商家目录，未发送推理或扣费。实际调用会重新选路并核对权限和额度。
+          {!!skipped.size && (
+            <span className="routeSkips">
+              {Array.from(skipped, ([id, reason]) => (
+                <span key={id}>
+                  {merchants.get(id)?.name ?? id} · {reason}
+                </span>
+              ))}
+            </span>
+          )}
         </p>
       )}
       {ranked.length > 0 && (
@@ -248,7 +339,7 @@ export function Comparison({
           {simulate && (
             <>
               <p>
-                比较表内所有商家的预计费用，包含尚未订阅的商家。试算不会改变按最高预留选择的结果。
+                比较表内所有商家的预计费用，包含尚未订阅的商家。试算不会改变路由结果。
               </p>
               <EstimateBox
                 estimator={estimator}
@@ -266,6 +357,7 @@ export function Comparison({
               <tr>
                 {[
                   "商家",
+                  "近 1 小时质量",
                   "未缓存输入",
                   "缓存输入",
                   "输出",
@@ -278,51 +370,87 @@ export function Comparison({
               </tr>
             </thead>
             <tbody>
-              {ranked.map(({ p, v, amount, cost }) => (
-                <tr key={p.id} className={first?.p === p ? "preferred" : ""}>
-                  <td data-label="商家">
-                    <strong>{v.name}</strong>
-                    <small> 报价 #{p.id}</small>
-                  </td>
-                  <td data-label="未缓存输入">{money(p.input)}</td>
-                  <td data-label="缓存输入">{money(p.cached)}</td>
-                  <td data-label="输出">{money(p.output)}</td>
-                  <td data-label="最高预留 / 次">
-                    <strong>{valid ? money(amount) : "—"}</strong>
-                  </td>
-                  {simulate && (
-                    <td
-                      data-label="预计费用 / 次"
-                      className={
-                        cost !== null && cost === cheapest
-                          ? "estimatedBest"
-                          : undefined
-                      }
-                    >
-                      {estimator.error || !valid
-                        ? "—"
-                        : cost === null
-                          ? "超出上限"
-                          : money(cost)}
+              {ranked.map(
+                ({
+                  p,
+                  v,
+                  amount,
+                  cost,
+                  samples,
+                  success,
+                  latency,
+                  availability,
+                  excluded,
+                }) => (
+                  <tr key={p.id} className={first?.p === p ? "preferred" : ""}>
+                    <td data-label="商家">
+                      <strong>{v.name}</strong>
+                      <small> 报价 #{p.id}</small>
+                      <small className="routeStatus">
+                        {checked.offer?.price_id === p.id
+                          ? "核对时可用"
+                          : skipped.get(p.provider) ||
+                            excluded ||
+                            availabilityText(availability)}
+                      </small>
                     </td>
-                  )}
-                  <td data-label="订阅状态">
-                    {v.subscribed ? (
-                      <span className="subscribed">
-                        <Check size={15} />
-                        已订阅
-                      </span>
-                    ) : (
-                      <Button
-                        size="small"
-                        onClick={() => edit(subscriptionAction(v))}
+                    <td data-label="近 1 小时质量">
+                      <div className="routeStats">
+                        {samples ? (
+                          <>
+                            <span>
+                              {success == null ? "—" : success / 100 + "%"} ·{" "}
+                              {latency == null ? "—" : latency + " ms"}
+                            </span>
+                            <small>
+                              {samples} 次请求{samples < 5 && " · 样本不足"}
+                            </small>
+                          </>
+                        ) : (
+                          "暂无样本"
+                        )}
+                      </div>
+                    </td>
+                    <td data-label="未缓存输入">{money(p.input)}</td>
+                    <td data-label="缓存输入">{money(p.cached)}</td>
+                    <td data-label="输出">{money(p.output)}</td>
+                    <td data-label="最高预留 / 次">
+                      <strong>{valid ? money(amount) : "—"}</strong>
+                    </td>
+                    {simulate && (
+                      <td
+                        data-label="预计费用 / 次"
+                        className={
+                          cost !== null && cost === cheapest
+                            ? "estimatedBest"
+                            : undefined
+                        }
                       >
-                        订阅
-                      </Button>
+                        {estimator.error || !valid
+                          ? "—"
+                          : cost === null
+                            ? "超出上限"
+                            : money(cost)}
+                      </td>
                     )}
-                  </td>
-                </tr>
-              ))}
+                    <td data-label="订阅状态">
+                      {v.subscribed ? (
+                        <span className="subscribed">
+                          <Check size={15} />
+                          已订阅
+                        </span>
+                      ) : (
+                        <Button
+                          size="small"
+                          onClick={() => edit(subscriptionAction(v))}
+                        >
+                          订阅
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                ),
+              )}
             </tbody>
           </table>
         </div>
@@ -331,8 +459,8 @@ export function Comparison({
         单价为元 / 百万 Token。预留按{" "}
         {offers[0]?.context_limit.toLocaleString("zh-CN")} 个未缓存输入 Token
         和最大输出计算，留空按 {max.toLocaleString("zh-CN")}{" "}
-        个输出计算。同价按商家编号排序。发送前会核对 RouterAPI
-        可用目录，引用前序响应时沿用原商家。
+        个输出计算。质量展示本接口的成功率和整次响应耗时中位数，未上报时显示「—」。
+        可调度仅表示有启用且未冷却的线路。正式调用会重新核对目录和报价，续聊沿用原商家和原线路。
       </p>
     </section>
   );

@@ -32,6 +32,8 @@ async function login(
 
 test("人工发码、邮箱注册、充值、流式调用与账单查询", async ({ browser }) => {
   test.skip(!process.env.TS_BROWSER_TEST, "须使用测试数据库运行");
+  const direct = process.env.TS_DIRECT_TEST === "1";
+  if (direct) test.setTimeout(105000);
   const errors: string[] = [];
   const id = randomBytes(6).toString("hex");
   const email = id + "@example.test",
@@ -66,6 +68,43 @@ test("人工发码、邮箱注册、充值、流式调用与账单查询", async
   expect(price.status()).toBe(200);
   await admin.getByText("进入管理端").click();
   await expect(admin.getByText("累计收款")).toBeVisible();
+  // 纯独立部署从空线路表启动。主线目录异常，备线必须执行别名映射，运营端不回显一次性授权。
+  if (direct) {
+    await admin
+      .getByRole("link", { name: "上游调度", exact: true })
+      .first()
+      .click();
+    for (const [pool, name, priority] of [
+      ["station", "platform", "0"],
+      ["north", "north-primary", "0"],
+      ["north", "north-backup", "1"],
+      ["south", "south-main", "0"],
+    ]) {
+      await admin.getByRole("button", { name: "新增线路" }).click();
+      const form = admin.getByRole("dialog");
+      await form.getByLabel("线路编号").fill(name);
+      await form.getByLabel("线路池编号").fill(pool);
+      await form
+        .getByLabel("上游来源")
+        .selectOption("http://127.0.0.1:" + process.env.TS_MOCK_PORT);
+      await form.getByLabel("优先级").fill(priority);
+      await form.getByLabel("公开模型范围").fill("ts-demo");
+      if (name === "north-backup")
+        await form.getByLabel("模型映射").fill("ts-demo = internal/demo");
+      await form.getByLabel("启用线路").check();
+      await form.getByLabel("支持 Compact").check();
+      await form.getByLabel("上游密钥").fill("fixture-" + name);
+      await form.getByRole("button", { name: "保存线路" }).click();
+      await expect(form).toHaveCount(0);
+      await expect(admin.getByRole("article", { name })).toBeVisible();
+    }
+    const routes = await admin.request.get("/api/admin/routes");
+    expect(routes.status()).toBe(200);
+    const config = await routes.json();
+    expect(config.legacy).toEqual([]);
+    expect(config.routes).toHaveLength(4);
+    expect(JSON.stringify(config)).not.toContain("fixture-");
+  }
   await admin
     .getByRole("link", { name: "兑换码管理", exact: true })
     .first()
@@ -233,7 +272,7 @@ test("人工发码、邮箱注册、充值、流式调用与账单查询", async
   await expect(page.locator("tbody tr")).toHaveCount(1);
   await page.getByRole("link", { name: "清除筛选" }).click();
   await expect(page.locator("tbody tr")).toHaveCount(2);
-  // 预览只按同一上限比较已订阅商家，密钥真正使用的工作空间由网关响应头和结算明细复核。
+  // 预览只按同一上限比较已订阅商家。正式请求的策略与切换结果由网关响应头和结算明细复核。
   await page.getByRole("link", { name: "商家市场" }).click();
   const createComparison = page.getByRole("button", { name: "创建比价密钥" });
   await expect(createComparison).toBeDisabled();
@@ -255,6 +294,16 @@ test("人工发码、邮箱注册、充值、流式调用与账单查询", async
   await expect(winner).toContainText("北辰算力");
   await expect(winner).toContainText("¥0.02256");
   await expect(page.locator(".compareNotice")).toHaveCount(0);
+  if (direct) {
+    await page.getByRole("radio", { name: "指定顺序" }).press("Space");
+    await page.getByRole("radio", { name: "指定商家" }).click();
+    const pick = page.getByLabel("添加商家", { exact: true });
+    await pick.selectOption("north");
+    await pick.selectOption("south");
+    await page.getByLabel("单次预留上限（元）").fill("0.03");
+    await page.getByRole("button", { name: "核对可用报价" }).click();
+    await expect(winner).toContainText("核对时可用");
+  }
   await createComparison.click();
   await expect(
     dialog.getByRole("radio", { name: "跨商家自动比价" }),
@@ -272,6 +321,21 @@ test("人工发码、邮箱注册、充值、流式调用与账单查询", async
   await page.getByLabel("输入内容").fill("test");
   await page.getByRole("button", { name: "发送并计费" }).click();
   await expect(page.locator(".trialResult")).toContainText("商家 north");
+  if (direct) {
+    await expect(page.locator(".trialResult")).toContainText("指定顺序");
+    await expect(page.locator(".trialResult")).toContainText("预检后切换");
+    const history = await (
+      await page.request.get("/api/data/requests?provider=north")
+    ).json();
+    expect(history.items).toHaveLength(1);
+    expect(history.items[0]).toMatchObject({
+      route_strategy: "priority",
+      route_reason: "fallback",
+      route_switched: true,
+      fee: 140,
+    });
+    expect(history.items[0]).not.toHaveProperty("route_id");
+  }
   await page.getByRole("link", { name: "用量分析" }).click();
   await page.getByText("按商家", { exact: true }).click();
   const merchant = page.getByRole("row").filter({ hasText: "北辰算力" });

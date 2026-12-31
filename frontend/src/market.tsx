@@ -1,5 +1,5 @@
 /** 工作区商家市场使用同源登录会话。客户只读取公开报价与自己的订阅，
- * 运营端单独查询采购字段和配置状态，不读取任何工作空间凭据。 */
+ * 运营端单独查询采购字段和配置状态，目录中不包含上游凭据。 */
 import { useEffect, useRef, useState } from "react";
 import { Button, Input } from "antd";
 import { ArrowUpRight, Check, Search, Store } from "lucide-react";
@@ -128,7 +128,7 @@ function CustomerMarket({
               商家目录 <small>已订阅 {subscribed} 家</small>
             </h3>
             <p>
-              订阅免费，仅影响开启自动比价的密钥。
+              订阅免费，商家选择还会受到密钥路由规则限制。
               <a href="#keys">
                 管理已有密钥 <ArrowUpRight size={14} />
               </a>

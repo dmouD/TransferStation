@@ -14,6 +14,8 @@ interface ResponseBody {
 export interface TrialResult {
   provider?: string;
   version?: string;
+  strategy?: string;
+  reason?: string;
   text: string;
   usage?: ResponseBody["usage"];
   status: string;
@@ -130,7 +132,9 @@ export async function availableModels(key: string, signal: AbortSignal) {
   const body: { data: { id: string }[] } = await response.json();
   return {
     ids: new Set(body.data.map((item) => item.id)),
+    partial: response.headers.get("X-Station-Catalog") === "partial",
     market: response.headers.get("X-Station-Pricing") === "market",
+    strategy: response.headers.get("X-Station-Strategy") || undefined,
   };
 }
 
@@ -151,6 +155,8 @@ export async function requestTrial(
   const pricing = {
     provider: response.headers.get("X-Station-Provider") || undefined,
     version: response.headers.get("X-Station-Price-Id") || undefined,
+    strategy: response.headers.get("X-Station-Strategy") || undefined,
+    reason: response.headers.get("X-Station-Reason") || undefined,
   };
   if (payload.stream) {
     if (

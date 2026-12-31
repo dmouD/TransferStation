@@ -16,11 +16,12 @@ import (
 
 // 客户查询永远绑定当前会话的用户编号，不接受筛选参数覆盖。管理员只能通过单独的管理路由使用更宽的视图。
 var customerQueries = map[string]string{
-	"keys":   "SELECT id,name,prefix,allowed_models,market,quota,spent,held,active,created,last_used FROM api_keys WHERE uid=$1 AND NOT deleted ORDER BY id DESC",
+	"keys":   "SELECT id,name,prefix,allowed_models,market,routing,routing_revision,quota,spent,held,active,created,last_used FROM api_keys WHERE uid=$1 AND NOT deleted ORDER BY id DESC",
 	"ledger": "SELECT id,kind,amount,balance,held,reference,reason,created FROM wallet_transactions WHERE uid=$1 ORDER BY id DESC",
 	// 客户只能读取自己当时购买的零售快照。不要将当前报价、采购金额或汇率混入对客账单。
 	"requests": `SELECT r.id,r.model,r.key_id,r.price_id,p.provider,r.multiplier,p.input AS price_input,p.cached AS price_cached,
- p.output AS price_output,b.amount AS reserved,r.state,r.status,r.input,r.cached,r.output,r.fee,r.elapsed,r.created
+ p.output AS price_output,b.amount AS reserved,r.state,r.status,r.input,r.cached,r.output,r.fee,r.elapsed,r.created,
+ r.route_strategy,r.route_reason,r.route_switched
  FROM requests r JOIN model_prices p ON p.id=r.price_id JOIN billing_reservations b ON b.request_id=r.id WHERE r.uid=$1`,
 	"topups": "SELECT r.id,p.amount,r.redeemed FROM redemption_codes r JOIN payment_orders p USING(reference) WHERE r.uid=$1 ORDER BY redeemed DESC",
 }
@@ -131,10 +132,7 @@ func (s *Server) admin(c *gin.Context) error {
 	a := c.Param("action")
 	invalid := fail(400, "请检查字段范围与必填信息")
 	if a == "health" {
-		if b.Provider != "" && s.providerKeys[b.Provider] == "" {
-			return fail(409, "商家尚未配置")
-		}
-		ids, err := s.catalog(c.Request.Context(), b.Provider)
+		ids, err := s.poolCatalog(c.Request.Context(), b.Provider)
 		if err != nil {
 			return err
 		}

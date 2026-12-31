@@ -1,4 +1,4 @@
-/** RouterAPI 导出的 CSV 含账号、IP 等内部信息。原文件只在管理员浏览器内解析，不发往控制台服务。 */
+/** 上游导出的 CSV 可能含账号、IP 等内部信息。原文件只在管理员浏览器内解析，不发往控制台服务。 */
 import { useState } from "react";
 import { App, Button, Modal } from "antd";
 import type { Action } from "./forms";
@@ -9,12 +9,12 @@ export function reconciliation(day?: string, tokens?: number): Action {
     title: "登记对账",
     path: "admin/reconcile",
     description:
-      "按上海时间核算，请确认导出覆盖完整自然日。相同日期会更新已登记的账单。",
+      "按上海时间核算，请先合并所有上游当日的用量与成本。相同日期会更新已登记的账单。",
     initial: day ? { day, routertokens: tokens ?? 0 } : {},
     fields: [
       ["day", "账期（YYYY-MM-DD）"],
       ["amount", "供应商实际成本（元）", "money"],
-      ["routertokens", "RouterAPI 总 Token", "int"],
+      ["routertokens", "上游总 Token", "int"],
       ["reason", "差异说明", "long", true],
     ],
   };
@@ -36,9 +36,7 @@ async function aggregate(file: File) {
       row["时间"] || "",
     );
     if (!match || !/^\d+$/.test(row.TOKEN))
-      throw new Error(
-        "请在 RouterAPI 导出时勾选「时间」和「TOKEN」列，并检查每行数据",
-      );
+      throw new Error("请确认 CSV 包含「时间」和「TOKEN」列，并检查每行数据");
     const day = [
       match[1],
       match[2].padStart(2, "0"),
@@ -58,7 +56,7 @@ export function CSVImport({ edit }: { edit: (a: Action) => void }) {
   return (
     <>
       <label className="csv">
-        导入 RouterAPI CSV
+        导入上游 CSV
         <input
           type="file"
           accept=".csv,text/csv"
@@ -80,7 +78,9 @@ export function CSVImport({ edit }: { edit: (a: Action) => void }) {
         footer={null}
         onCancel={() => setDays([])}
       >
-        <p>按文件内的日期汇总所有行。导出时请使用上海时区并筛选商业渠道。</p>
+        <p>
+          按文件内的日期汇总所有行。请使用上海时区，合并所有上游的商业用量后再登记。
+        </p>
         {days.map(([day, n]) => (
           <div key={day} className="toolbar">
             <b>{day}</b>

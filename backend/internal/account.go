@@ -3,6 +3,7 @@ package station
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -78,12 +79,25 @@ func (s *Server) account(c *gin.Context) error {
 		Active, Deleted           bool
 		Models                    []string
 		Market                    *bool // 省略时沿用原计费模式，只有新建和单独授权动作可写。
+		Routing                   json.RawMessage
+		RoutingRevision           *int `json:"routing_revision"`
 	}
 	// 兼容只传名称和额度的旧创建表单。显式 null 常意味着客户端未能加载授权，不能当作全部开放。
 	if c.Param("action") == "create" {
 		b.Models = []string{}
 	}
 	if err := read(c, &b); err != nil {
+		return err
+	}
+	hasPolicy := len(b.Routing) > 0
+	if hasPolicy || b.RoutingRevision != nil {
+		action := c.Param("action")
+		if (action != "create" && action != "key-models") || action == "key-models" && b.RoutingRevision == nil || action == "create" && b.RoutingRevision != nil {
+			return fail(400, "请通过密钥权限提交完整路由策略和当前版本")
+		}
+	}
+	policy, err := decodeRouting(b.Routing)
+	if err != nil {
 		return err
 	}
 	switch c.Param("action") {
@@ -119,6 +133,12 @@ func (s *Server) account(c *gin.Context) error {
 			return err
 		})
 	case "create":
+		if hasPolicy && (b.Market == nil || !*b.Market) {
+			return fail(400, "请先启用商家计费")
+		}
+		if !hasPolicy {
+			b.Routing = json.RawMessage("{}")
+		}
 		if b.Models == nil {
 			return fail(400, "请明确指定模型范围")
 		}
@@ -134,9 +154,12 @@ func (s *Server) account(c *gin.Context) error {
 			if err := validateModels(c, tx, b.Models, nil); err != nil {
 				return err
 			}
-			tag, err := tx.Exec(c, `INSERT INTO api_keys(uid,name,prefix,digest,quota,allowed_models,market)
- SELECT $1,$2,$3,$4,$5,$6,coalesce($7,false) FROM settings
- WHERE key_limit>(SELECT count(*) FROM api_keys WHERE uid=$1 AND NOT deleted)`, uid, b.Name, raw[:13], s.digest("key", raw), b.Quota, b.Models, b.Market)
+			if err := validateRouting(c, tx, uid, policy, routingPolicy{}); err != nil {
+				return err
+			}
+			tag, err := tx.Exec(c, `INSERT INTO api_keys(uid,name,prefix,digest,quota,allowed_models,market,routing)
+ SELECT $1,$2,$3,$4,$5,$6,coalesce($7,false),$8 FROM settings
+ WHERE key_limit>(SELECT count(*) FROM api_keys WHERE uid=$1 AND NOT deleted)`, uid, b.Name, raw[:13], s.digest("key", raw), b.Quota, b.Models, b.Market, b.Routing)
 			if err != nil {
 				return err
 			}
@@ -157,13 +180,34 @@ func (s *Server) account(c *gin.Context) error {
 		}
 		return pgx.BeginFunc(c, s.db, func(tx pgx.Tx) error {
 			var previous []string
-			if err := tx.QueryRow(c, "SELECT allowed_models FROM api_keys WHERE uid=$1 AND id=$2 AND NOT deleted FOR UPDATE", uid, b.ID).Scan(&previous); err != nil {
+			var old routingPolicy
+			var revision int
+			var market bool
+			if err := tx.QueryRow(c, "SELECT allowed_models,routing,routing_revision,market FROM api_keys WHERE uid=$1 AND id=$2 AND NOT deleted FOR UPDATE", uid, b.ID).Scan(&previous, &old, &revision, &market); err != nil {
 				return err
+			}
+			if b.RoutingRevision != nil && *b.RoutingRevision != revision {
+				return fail(409, "密钥权限或路由策略已更新，请刷新后重试")
 			}
 			if err := validateModels(c, tx, b.Models, previous); err != nil {
 				return err
 			}
-			_, err := tx.Exec(c, "UPDATE api_keys SET allowed_models=$3,market=coalesce($4,market) WHERE uid=$1 AND id=$2", uid, b.ID, b.Models, b.Market)
+			// 不带策略的旧表单保留规则。显式编辑在同一行锁下比较版本并递增，旧预检结果将无法预扣。
+			if hasPolicy {
+				if b.Market != nil {
+					market = *b.Market
+				}
+				if !market {
+					return fail(400, "请先启用商家计费")
+				}
+				if err := validateRouting(c, tx, uid, policy, old); err != nil {
+					return err
+				}
+			}
+			_, err := tx.Exec(c, `UPDATE api_keys SET allowed_models=$3,market=coalesce($4,market),
+ routing=CASE WHEN $5 THEN $6::jsonb ELSE routing END,
+ routing_revision=routing_revision+CASE WHEN $5 OR allowed_models<>$3 OR market<>coalesce($4,market) THEN 1 ELSE 0 END
+ WHERE uid=$1 AND id=$2`, uid, b.ID, b.Models, b.Market, hasPolicy, b.Routing)
 			return err
 		})
 	case "key":

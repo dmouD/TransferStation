@@ -13,14 +13,26 @@ export interface Provider {
   configured?: boolean;
   subscribers?: number;
 }
-/** 报价编号关联不可变版本，输入与输出上限取发布时标准型号的能力。 */
-type Offer = Row & {
+/** missing 表示没有线路具备对应能力。unavailable 表示线路具备能力但已停用或冷却。 */
+type Availability = "available" | "missing" | "unavailable";
+/** 报价编号关联不可变版本。近一小时的质量按接口分列，成功率为万分比，耗时是整次响应中位数。 */
+export type Offer = Row & {
   id: number;
   provider: string;
   model: string;
   context_limit: number;
   output_limit: number;
   compact: boolean;
+  availability?: Availability;
+  available?: boolean;
+  samples?: number;
+  success_bps?: number | null;
+  latency_ms?: number | null;
+  compact_availability?: Availability;
+  compact_available?: boolean;
+  compact_samples?: number;
+  compact_success_bps?: number | null;
+  compact_latency_ms?: number | null;
 };
 /** 同一目录在客户与运营接口的字段范围不同，后端单独授权并裁剪采购字段。 */
 export interface MarketData {
@@ -41,8 +53,8 @@ export function subscriptionAction(v: Provider): Action {
     extra: { provider: v.id, subscribed: !v.subscribed },
     danger: v.subscribed,
     description: v.subscribed
-      ? `退订「${v.name}」后，所有自动比价密钥将停止使用这家商家。已预留的请求照常结算，相关续聊需要开启新对话。`
-      : `允许所有自动比价密钥使用「${v.name}」的在售模型。中选后请求会通过 RouterAPI 交给该商家处理。订阅免费，调用按当时的报价计费。`,
+      ? `退订「${v.name}」后，所有密钥都将停止使用这家商家。限定商家的规则仍会保留，仅允许这家商家的项目将无法调用。已预留的请求照常结算，相关续聊需要开启新对话。`
+      : `订阅后，路由规则允许使用「${v.name}」的密钥可以调用这家商家的在售模型。订阅免费，请求由中选商家处理并按当时报价计费。`,
   };
 }
 

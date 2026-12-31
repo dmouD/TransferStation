@@ -29,7 +29,7 @@ import (
 	"transferstation/migrations"
 )
 
-// Server 持有可共享的连接池。rp- 密钥和管理员验证种子只从运行环境载入，不通过控制台返回。
+// Server 持有可共享的连接池。原有 RouterAPI 授权从环境载入，独立线路的密钥只在服务端解密。
 type Server struct {
 	db                                      *pgxpool.Pool
 	cache                                   *redis.Client
@@ -37,12 +37,17 @@ type Server struct {
 	origin, router, host, key, secret, seed string
 	local                                   bool
 	providerKeys                            map[string]string // 启动时校验的商家编号到专用工作空间密钥映射，运行期只读。
+	routes                                  routeConfig       // 直连线路加密和允许源清单，可完全脱离 RouterAPI 部署。
 }
 
 // Open 区分本地开发与生产。明文转发仅允许回环地址，禁止跟随重定向把内部凭据发给其他服务。
 func Open(ctx context.Context) (*Server, error) {
 	s := &Server{origin: os.Getenv("PUBLIC_ORIGIN"), router: strings.TrimRight(os.Getenv("ROUTER_URL"), "/"), host: os.Getenv("ROUTER_HOST"), key: os.Getenv("ROUTER_KEY"), secret: os.Getenv("APP_SECRET"), seed: os.Getenv("ADMIN_TOTP_SECRET")}
-	for _, addr := range []string{s.origin, s.router} {
+	addrs := []string{s.origin}
+	if s.router != "" {
+		addrs = append(addrs, s.router)
+	}
+	for _, addr := range addrs {
 		u, e := url.Parse(addr)
 		if e != nil || u.Host == "" || u.RequestURI() != "/" || u.User != nil || u.Fragment != "" || !(u.Scheme == "https" || u.Scheme == "http" && u.Hostname() == "127.0.0.1") {
 			return nil, errors.New("入口与上游应为 HTTPS 源或 127.0.0.1 回环地址，不含 /v1")
@@ -50,8 +55,8 @@ func Open(ctx context.Context) (*Server, error) {
 	}
 	s.local = strings.HasPrefix(s.origin, "http://127.0.0.1:") && os.Getenv("LOCAL_MAIL") == "1"
 	seed, seedErr := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(s.seed)
-	if len(s.secret) < 32 || seedErr != nil || len(seed) < 20 || !strings.HasPrefix(s.key, "rp-") {
-		return nil, errors.New("请配置 APP_SECRET、ADMIN_TOTP_SECRET 和 ROUTER_KEY")
+	if len(s.secret) < 32 || seedErr != nil || len(seed) < 20 {
+		return nil, errors.New("请配置 APP_SECRET 和 ADMIN_TOTP_SECRET")
 	}
 	if !s.local && (os.Getenv("SMTP_HOST") == "" || !validEmail(os.Getenv("SMTP_FROM")) || !strings.HasPrefix(s.origin, "https://")) {
 		return nil, errors.New("须配置 SMTP，开发模式仅支持回环入口")
@@ -61,6 +66,13 @@ func Open(ctx context.Context) (*Server, error) {
 		return nil, err
 	}
 	s.providerKeys = keys
+	// 全新部署可先启动空的独立池，再由运营添加第一条线路。未配齐旧源时禁止把旧凭据发给其他地址。
+	if s.router == "" && (s.key != "" || s.host != "" || len(keys) != 0) || s.key != "" && !workspaceKey.MatchString(s.key) {
+		return nil, errors.New("请检查 RouterAPI 兼容配置")
+	}
+	if s.key == "" && os.Getenv("UPSTREAM_MASTER_KEY") == "" {
+		return nil, errors.New("请配置独立上游或兼容模式的 ROUTER_KEY")
+	}
 	opts, err := redis.ParseURL(os.Getenv("REDIS_URL"))
 	if err != nil {
 		return nil, errors.New("REDIS_URL 无效")
@@ -78,6 +90,10 @@ func Open(ctx context.Context) (*Server, error) {
 	}
 	s.http = &http.Client{Timeout: 320 * time.Second, Transport: &http.Transport{DisableCompression: true, MaxIdleConnsPerHost: 16}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if err = migrations.Run(ctx, s.db); err != nil {
+		s.Close()
+		return nil, err
+	}
+	if err = s.loadRouteConfig(ctx); err != nil {
 		s.Close()
 		return nil, err
 	}
@@ -195,6 +211,9 @@ func (s *Server) API() *gin.Engine {
 	}))
 	a.GET("/data/:table", respond(s.data))
 	a.GET("/market", respond(s.adminMarket))
+	a.GET("/routes", respond(s.adminRoutes))
+	a.POST("/routes", respond(s.saveRoute))
+	a.POST("/routes/probe", respond(s.probeRoute))
 	a.POST("/:action", respond(s.admin))
 	return r
 }

@@ -55,6 +55,8 @@ func fixture(t *testing.T, router http.HandlerFunc) *Server {
 	t.Setenv("ROUTER_HOST", "")
 	t.Setenv("ROUTER_KEY", "rp-mock")
 	t.Setenv("ROUTER_PROVIDER_KEYS", "")
+	t.Setenv("UPSTREAM_MASTER_KEY", "")
+	t.Setenv("UPSTREAM_ALLOWED_ORIGINS", "")
 	t.Setenv("ALERT_EMAIL", "")
 	s, err := Open(ctx)
 	if err != nil {
@@ -76,8 +78,10 @@ func TestSoak(t *testing.T) {
 	}
 	// 比价模式让十路请求交替使用短、长输出，同一型号会分别选中两家商家。
 	// 两家给出同样的实际 Token 数，价格和最终费用不同，便于检查并发时是否用错授权或快照。
-	market := os.Getenv("TS_MARKET_SOAK") == "1"
+	direct := os.Getenv("TS_ROUTE_SOAK") == "1"
+	market := os.Getenv("TS_MARKET_SOAK") == "1" || direct
 	var inFlight, peak, shortCalls, longCalls atomic.Int64
+	var primary, secondary atomic.Int64
 	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
 		if market {
 			if r.Method == "GET" {
@@ -97,7 +101,19 @@ func TestSoak(t *testing.T) {
 			} else {
 				longCalls.Add(1)
 			}
-			if r.Header.Get("Authorization") != expected {
+			if direct {
+				// 独立商家池同级权重 3:1。即使同时存在旧映射，也只能看到本商家的直连授权。
+				auth := r.Header.Get("Authorization")
+				prefix := strings.Replace(expected, "rp-", "sk-direct-", 1)
+				switch auth {
+				case prefix + "-a":
+					primary.Add(1)
+				case prefix + "-b":
+					secondary.Add(1)
+				default:
+					t.Error("商家或线路授权不匹配")
+				}
+			} else if r.Header.Get("Authorization") != expected {
 				t.Error("并发调用的工作空间授权与报价不一致")
 			}
 		}
@@ -135,6 +151,29 @@ func TestSoak(t *testing.T) {
  UPDATE api_keys SET market=true`)
 		if err != nil {
 			t.Fatal(err)
+		}
+	}
+	if direct {
+		t.Setenv("UPSTREAM_MASTER_KEY", strings.Repeat("4d", 32))
+		t.Setenv("UPSTREAM_ALLOWED_ORIGINS", fmt.Sprintf(`[%q]`, s.router))
+		if err := s.loadRouteConfig(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.db.Exec(ctx, "INSERT INTO users(email,password,admin) VALUES('load-admin@example.test','disabled',true)"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.db.Exec(ctx, "INSERT INTO sessions VALUES($1,2,now()+interval '1 hour')", s.digest("session", "test-admin")); err != nil {
+			t.Fatal(err)
+		}
+		h := s.API()
+		for _, provider := range []string{"north", "south"} {
+			for i, suffix := range []string{"-a", "-b"} {
+				id := provider + suffix
+				data := fmt.Sprintf(`{"id":%q,"provider":%q,"origin":%q,"key":"sk-direct-%s","priority":0,"weight":%d,"models":["ts-demo"],"active":true,"compact":true}`, id, provider, s.router, id, 3-i*2)
+				if w := call(h, "/api/admin/routes", "test-admin", data); w.Code != 200 {
+					t.Fatalf("建立独立压测线路 %s 失败，HTTP %d", id, w.Code)
+				}
+			}
 		}
 	}
 	api := httptest.NewServer(s.API())
@@ -194,6 +233,16 @@ func TestSoak(t *testing.T) {
  (SELECT held=0 AND spent=$2 FROM api_keys)`, count.Load(), expectedFee).Scan(&ok)
 	if err != nil || !ok || peak.Load() != 10 || s.db.Stat().AcquiredConns() != 0 {
 		t.Errorf("核账或并发异常 %v %v", ok, err)
+	}
+	if direct {
+		// 每个推理刚好产生一条线路快照，分流不会重复冻结。长测按足够宽的区间检查权重是否生效。
+		var hits int64
+		err = s.db.QueryRow(ctx, `SELECT count(*) FROM requests r JOIN upstream_routes u ON r.route_id=u.id
+ JOIN model_prices p ON r.price_id=p.id AND p.provider=u.provider WHERE r.route_ok AND r.route_generation=1 AND r.route_strategy='price'`).Scan(&hits)
+		if err != nil || hits != count.Load() || hits != primary.Load()+secondary.Load() || (hits >= 1000 && (primary.Load()*100 < hits*65 || primary.Load()*100 > hits*85)) {
+			t.Fatalf("线路快照或分流不一致 hits=%d，主=%d，次=%d，错误 %v", hits, primary.Load(), secondary.Load(), err)
+		}
+		t.Logf("两家商家各两条授权，3:1 同级分流分别命中 %d 和 %d 笔", primary.Load(), secondary.Load())
 	}
 	t.Logf("并发峰值 %d，完成 %d 笔，结算 %d 微元，数据库占用连接 %d", peak.Load(), count.Load(), expectedFee, s.db.Stat().AcquiredConns())
 }
