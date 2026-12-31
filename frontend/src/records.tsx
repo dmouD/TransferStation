@@ -20,6 +20,10 @@ const labels: Record<string, string> = {
   uid: "用户 ID",
   name: "名称",
   prefix: "密钥前缀",
+  allowed_models: "模型权限",
+  market: "自动比价",
+  provider: "商家",
+  offered: "报价在售",
   quota: "消费上限",
   spent: "累计消费",
   held: "冻结金额",
@@ -112,7 +116,17 @@ const moneyColumns = [
 
 /** 表格中的预测成本、未知用量与真实零值分开显示，时间统一按上海时区展示。 */
 function cell(key: string, value: Row[string], table: string) {
+  if (key === "provider" && !value) return "平台标准价";
+  if (key === "offered" && table === "prices") return "—";
   if (value == null || value === "") return "—";
+  if (Array.isArray(value))
+    return value.length ? (
+      <span className="scopeList" title={value.join("、")}>
+        {value.join("、")}
+      </span>
+    ) : (
+      "全部开放模型"
+    );
   if (typeof value === "boolean")
     return (
       <span className={value ? "on" : "muted"}>{value ? "是" : "否"}</span>
@@ -195,6 +209,19 @@ function actions(table: string, admin: boolean, r: Row): Action[] {
     if (table !== "keys") return [];
     const key = { ...extra, quota: r.quota, active: r.active };
     return [
+      ...(Array.isArray(r.allowed_models)
+        ? [
+            {
+              title: "模型权限",
+              path: "account/key-models",
+              description: String(r.name),
+              modelScope: r.allowed_models,
+              initial: r,
+              extra,
+              fields: [],
+            },
+          ]
+        : []),
       {
         title: "改限额",
         path: "account/key",
@@ -338,6 +365,64 @@ function actions(table: string, admin: boolean, r: Row): Action[] {
   }
 }
 
+// 将密钥身份、额度和时间分别放在同一列。常用信息优先于操作，避免客户先横向滚动才能找到密钥名称。
+const keyColumns = ["name", "active", "allowed_models", "quota", "last_used"];
+const requestColumns = [
+  "created",
+  "model",
+  "provider",
+  "fee",
+  "state",
+  "input",
+  "cached",
+  "output",
+  "elapsed",
+  "key_id",
+  "id",
+  "status",
+];
+
+/** 仅合并客户密钥的显示字段，编辑和停用始终传递原始行的 ID 和整数微元。 */
+function keyCell(column: string, row: Row) {
+  const value = cell(column, row[column], "keys");
+  switch (column) {
+    case "allowed_models":
+      return (
+        <div className="keySummary">
+          <span>{value}</span>
+          <small>{row.market ? "跨商家自动比价" : "平台标准价"}</small>
+        </div>
+      );
+    case "name":
+      return (
+        <div className="keySummary">
+          <b>{value}</b>
+          <small>
+            #{row.id} · {row.prefix}
+          </small>
+        </div>
+      );
+    case "quota":
+      return (
+        <div className="keySummary">
+          <b>{value}</b>
+          <small>
+            已用 {money(row.spent)} · 冻结 {money(row.held)}
+          </small>
+        </div>
+      );
+    case "last_used":
+      return (
+        <div className="keySummary">
+          {value}
+          <small>创建于 {cell("created", row.created, "keys")}</small>
+        </div>
+      );
+    default:
+      return value;
+  }
+}
+
 /** Records 在组件卸载时取消旧查询，禁止较慢的上一页请求覆盖当前页。 */
 export function Records({
   table,
@@ -345,15 +430,26 @@ export function Records({
   edit,
   revision,
   heading,
+  filter,
 }: {
   table: string;
   admin: boolean;
   edit: (a: Action) => void;
   revision: number;
   heading?: ReactNode;
+  filter?: URLSearchParams;
 }) {
+  // 从用量分析进入只允许固定的精确条件，试调页只预填网关生成的请求编号。
+  const exact = new URLSearchParams();
+  for (const name of ["days", "model", "key", "provider"]) {
+    const value = filter?.get(name);
+    if (value) exact.set(name, value);
+  }
+  const requestId = filter?.get("q") ?? "";
   const [page, setPage] = useState(1),
-    [query, setQuery] = useState(""),
+    [query, setQuery] = useState(
+      /^req_[\w-]{1,100}$/.test(requestId) ? requestId : "",
+    ),
     [result, setResult] = useState<{ path: string; data?: Page }>(),
     [tick, setTick] = useState(0),
     [loading, setLoading] = useState(true);
@@ -369,7 +465,7 @@ export function Records({
   }
   // 换页或搜索立即移除旧结果。同一查询刷新时保留表格尺寸，暂停行操作，
   // 避免加载指示延迟出现的间隙仍能提交旧行的额度、退款等操作。
-  const path = `${admin ? "admin/" : ""}data/${table}?page=${page}&q=${encodeURIComponent(query)}`;
+  const path = `${admin ? "admin/" : ""}data/${table}?page=${page}${exact.size ? "&" + exact : ""}&q=${encodeURIComponent(query)}`;
   const data = result?.path === path ? result.data : undefined;
   const busy = loading || result?.path !== path;
   useEffect(() => {
@@ -389,9 +485,54 @@ export function Records({
       });
     return () => controller.abort();
   }, [path, revision, tick, message]);
+  const customerKeys = !admin && table === "keys",
+    customerRequests = !admin && table === "requests";
   const rows = data?.items || [],
-    cols = Object.keys(rows[0] || {}),
+    cols = customerKeys
+      ? keyColumns
+      : customerRequests
+        ? requestColumns
+        : Object.keys(rows[0] || {}),
     hasActions = rows.some((r) => actions(table, admin, r).length);
+  /** 展示服务端已保存的价格快照。冻结金额是发起请求时的预留，
+   * 待核或中断请求不应按零消费解释，也不能用当前目录重新估价。 */
+  function showPricing(row: Row) {
+    const counted = row.state === "settled";
+    const lines = [
+      ["模型", row.model],
+      ["商家", row.provider || "平台标准价"],
+      ["未缓存输入单价", money(row.price_input)],
+      ["缓存输入单价", money(row.price_cached)],
+      ["输出单价", money(row.price_output)],
+      ["计费倍率", String(Number(row.multiplier) / 10000) + " ×"],
+      ["原始预留", money(row.reserved)],
+      ["结算状态", states[String(row.state)] || row.state],
+      ["已结算消费", counted ? money(row.fee) : "—"],
+    ];
+    modal.info({
+      title: "报价版本 #" + row.price_id,
+      okText: "关闭",
+      content: (
+        <div className="quoteDetails">
+          <p>单价为人民币元 / 百万 Token，按本次调用保存的版本展示。</p>
+          <dl>
+            {lines.map(([label, value]) => (
+              <div key={String(label)}>
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+          {counted && (
+            <p>
+              输入 {row.input}，其中缓存 {row.cached}，输出 {row.output}
+              。退款另见账单中心。
+            </p>
+          )}
+        </div>
+      ),
+    });
+  }
   async function check() {
     try {
       const x = await api<{ models: string[] }>("admin/health", {});
@@ -407,10 +548,27 @@ export function Records({
   return (
     <section className="panel">
       {heading}
+      {exact.size > 0 && (
+        <div className="requestFilters">
+          {exact.has("days") && <span>近 {exact.get("days")} 天</span>}
+          {exact.has("key") && <span>密钥 #{exact.get("key")}</span>}
+          {exact.has("model") && <span>模型 {exact.get("model")}</span>}
+          {exact.has("provider") && (
+            <span>
+              商家{" "}
+              {exact.get("provider") === "station"
+                ? "平台标准价"
+                : exact.get("provider")}
+            </span>
+          )}
+          <a href="#requests">清除筛选</a>
+        </div>
+      )}
       <div className="toolbar">
         {!single && (
           <Input.Search
             allowClear
+            defaultValue={query}
             placeholder="搜索当前记录"
             onSearch={(s) => changePage(1, s)}
           />
@@ -464,7 +622,11 @@ export function Records({
             </>
           ) : (
             <div className="tableWrap">
-              <table>
+              <table
+                className={
+                  customerKeys || customerRequests ? "customerTable" : undefined
+                }
+              >
                 <thead>
                   <tr>
                     {cols.map((c) => (
@@ -477,7 +639,26 @@ export function Records({
                   {rows.map((r, i) => (
                     <tr key={i}>
                       {cols.map((c) => (
-                        <td key={c}>{cell(c, r[c], table)}</td>
+                        <td key={c} data-label={labels[c] || c}>
+                          {customerKeys ? (
+                            keyCell(c, r)
+                          ) : customerRequests &&
+                            c === "provider" &&
+                            r.price_id != null ? (
+                            <div className="quoteLink">
+                              <span>{r.provider || "平台标准价"}</span>
+                              <Button
+                                size="small"
+                                type="link"
+                                onClick={() => showPricing(r)}
+                              >
+                                报价 #{r.price_id}
+                              </Button>
+                            </div>
+                          ) : (
+                            cell(c, r[c], table)
+                          )}
+                        </td>
                       ))}
                       {hasActions && (
                         <td className="sticky">

@@ -1,20 +1,61 @@
-/** 公开站与工作区共用的模型价格目录。静态页只含计费说明，单价和模型能力均来自 /api/public。 */
+/** 公开站与工作区共用模型目录。静态页只含计费说明，调用能力和售价均取自 /api/public。 */
 import { useState } from "react";
-import { Layers, Search } from "lucide-react";
+import { Layers, Search, ArrowUpRight } from "lucide-react";
+import { EstimateBox, useEstimator } from "./estimator";
 import { hold, money, type PublicInfo, type Row } from "./api";
+import { CopyControl } from "./copy";
 
-/** 筛选只影响本地显示。每次从最新目录重新匹配，保留服务端排序，不缓存单价或发起额外请求。 */
-function PriceCatalog({ prices }: { prices: Row[] }) {
-  const [query, setQuery] = useState("");
-  const [compact, setCompact] = useState(false);
+/** 试算按单次标准档结算，超过型号单项上限时不提供报价。数值预留为空时把该行放在价格排序末尾。 */
+function PriceCatalog({
+  prices,
+  create,
+}: {
+  prices: Row[];
+  create?: (model: string) => void;
+}) {
+  const [query, setQuery] = useState(""),
+    [compact, setCompact] = useState(false);
+  const estimator = useEstimator();
+  const { error } = estimator;
+  const [sort, setSort] = useState("default");
   const search = query.trim().toLowerCase();
-  const matches = prices.filter(
-    (p) =>
-      (!compact || p.compact) && String(p.model).toLowerCase().includes(search),
+  const matches = prices
+    .filter(
+      (p) =>
+        (!compact || p.compact) &&
+        String(p.model).toLowerCase().includes(search),
+    )
+    .map((p) => ({
+      p,
+      cost: estimator.cost(p),
+    }));
+  if (sort === "cost")
+    matches.sort((a, b) =>
+      a.cost === b.cost
+        ? 0
+        : a.cost === null
+          ? 1
+          : b.cost === null
+            ? -1
+            : a.cost < b.cost
+              ? -1
+              : 1,
+    );
+  else if (sort === "context_limit")
+    matches.sort(
+      (a, b) => Number(b.p.context_limit) - Number(a.p.context_limit),
+    );
+  else if (sort !== "default")
+    matches.sort((a, b) => Number(a.p[sort]) - Number(b.p[sort]));
+  const best = matches.reduce<bigint | null>(
+    (low, { cost }) =>
+      cost !== null && (low === null || cost < low) ? cost : low,
+    null,
   );
 
   return (
     <>
+      <EstimateBox estimator={estimator} best={best} />
       <div className="priceTools">
         <div className="priceModes" role="group" aria-label="模型能力">
           <button
@@ -35,6 +76,18 @@ function PriceCatalog({ prices }: { prices: Row[] }) {
         <span role="status">
           <span key={matches.length}>共 {matches.length} 个模型</span>
         </span>
+        <select
+          aria-label="模型排序"
+          value={sort}
+          onChange={(e) => setSort(e.target.value)}
+        >
+          <option value="default">默认排序</option>
+          <option value="cost">试算费用从低到高</option>
+          <option value="input">输入单价从低到高</option>
+          <option value="cached">缓存单价从低到高</option>
+          <option value="output">输出单价从低到高</option>
+          <option value="context_limit">上下文从大到小</option>
+        </select>
         <label className="priceSearch">
           <Search size={16} aria-hidden="true" />
           <input
@@ -56,31 +109,66 @@ function PriceCatalog({ prices }: { prices: Row[] }) {
                   "未缓存输入",
                   "缓存输入",
                   "输出",
-                  "最高预留 / 次",
                   "上下文 / 输出上限",
+                  "最高预留 / 次",
+                  "试算 / 次",
+                  "接入",
                 ].map((x) => (
                   <th key={x}>{x}</th>
                 ))}
               </tr>
             </thead>
-            {/* 切换能力时只让表体重新入场，输入搜索词时复用仍然匹配的行，避免每次按键闪烁。 */}
             <tbody key={compact ? "compact" : "all"}>
-              {matches.map((p) => (
-                <tr key={String(p.model)}>
-                  <td>
-                    <strong>{p.model}</strong>
-                    {p.compact && <span className="chip">Compact</span>}
-                  </td>
-                  <td data-label="未缓存输入">{money(p.input)}</td>
-                  <td data-label="缓存输入">{money(p.cached)}</td>
-                  <td data-label="输出">{money(p.output)}</td>
-                  <td data-label="最高预留 / 次">{money(hold(p))}</td>
-                  <td data-label="上下文 / 输出上限">
-                    {Number(p.context_limit).toLocaleString()} /{" "}
-                    {Number(p.output_limit).toLocaleString()}
-                  </td>
-                </tr>
-              ))}
+              {matches.map(({ p, cost }) => {
+                const model = String(p.model),
+                  query = "?model=" + encodeURIComponent(model);
+                return (
+                  <tr key={model}>
+                    <td>
+                      <div className="modelName">
+                        <strong>{model}</strong>
+                        <CopyControl
+                          compact
+                          text={model}
+                          label={"复制模型 ID " + model}
+                        />
+                      </div>
+                      {p.compact && <span className="chip">Compact</span>}
+                    </td>
+                    <td data-label="未缓存输入">{money(p.input)}</td>
+                    <td data-label="缓存输入">{money(p.cached)}</td>
+                    <td data-label="输出">{money(p.output)}</td>
+                    <td data-label="上下文 / 输出上限">
+                      {Number(p.context_limit).toLocaleString()} /{" "}
+                      {Number(p.output_limit).toLocaleString()}
+                    </td>
+                    <td data-label="最高预留 / 次">{money(hold(p))}</td>
+                    <td data-label="试算 / 次">
+                      <strong
+                        className={
+                          cost !== null && cost === best ? "bestPrice" : ""
+                        }
+                      >
+                        {error ? "—" : cost === null ? "超出上限" : money(cost)}
+                      </strong>
+                    </td>
+                    <td data-label="接入">
+                      <div className="modelLinks">
+                        <a href={"/guide/codex/" + query}>
+                          配置
+                          <ArrowUpRight size={13} />
+                        </a>
+                        <a href={"/app/#playground" + query}>试调</a>
+                        {create && (
+                          <button type="button" onClick={() => create(model)}>
+                            创建密钥
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         ) : (
@@ -91,15 +179,17 @@ function PriceCatalog({ prices }: { prices: Row[] }) {
   );
 }
 
-/** 区分目录加载失败、尚未上架模型和筛选无结果。仅在目录可用时提供交互控件。 */
+/** 加载失败、尚未上架及筛选为空分别展示。控制台可从当前型号直接创建受限密钥。 */
 export function Prices({
   info,
   standalone = false,
   failed = false,
+  create,
 }: {
   info?: PublicInfo;
   standalone?: boolean;
   failed?: boolean;
+  create?: (model: string) => void;
 }) {
   const Heading = standalone ? "h1" : "h2";
   return (
@@ -108,7 +198,7 @@ export function Prices({
         <div>
           <Heading>模型价格</Heading>
           <p>
-            按实际用量计费，<span>单位为人民币元 / 百万 Token</span>
+            按实际用量计费，<span>单价为人民币元 / 百万 Token</span>
           </p>
         </div>
         <span className="capsule">
@@ -130,13 +220,15 @@ export function Prices({
           )}
         </p>
       ) : info.prices.length ? (
-        <PriceCatalog prices={info.prices} />
+        <PriceCatalog prices={info.prices} create={create} />
       ) : (
         <div className="empty">暂未开放模型，请稍后再来。</div>
       )}
       <p className="note">
-        请求前按完整上下文和输出上限冻结余额，结算后释放差额。未报告缓存明细时按未缓存输入计费。用量不明时最多待核约
+        试算仅供比较。请求前按完整上下文和输出上限冻结余额，结算后释放差额。未报告缓存明细时按未缓存输入计费。用量不明时最多待核约
         30 分钟。仅标有 Compact 的模型支持远程压缩。
+        自动比价密钥使用已订阅商家的独立报价，可在
+        <a href={create ? "#providers" : "/app/#providers"}>商家市场</a>比较。
       </p>
     </section>
   );

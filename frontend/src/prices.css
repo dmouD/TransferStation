@@ -130,3 +130,217 @@
     translate: 0 4px;
   }
 }
+
+/* 目录和工作区使用同一组计算字段，保留窄屏的逐行标签和原生键盘操作。 */
+.estimateBox {
+  display: grid;
+  grid-template-columns:
+    auto repeat(3, minmax(85px, 1fr)) minmax(140px, auto)
+    auto;
+  gap: 18px;
+  align-items: center;
+  padding: 18px 22px;
+  margin-bottom: 22px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: linear-gradient(105deg, var(--surface) 45%, var(--tint));
+}
+.estimateBox label,
+.estimateBox small {
+  color: var(--sub);
+  font-size: 13px;
+}
+.estimateLabel b,
+.modelName,
+.modelLinks,
+.modelLinks a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.estimateLabel b svg,
+.bestPrice,
+.estimateBox label:focus-within {
+  color: var(--accent);
+}
+.estimateBox input,
+.priceTools select,
+.guideModel select {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 9px;
+  padding: 0 10px;
+  height: 40px;
+  font: inherit;
+}
+.estimateBox input {
+  display: block;
+  margin-top: 5px;
+  width: 100%;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 500;
+}
+.estimateBox input:focus-visible,
+.priceTools select:focus-visible,
+.guideModel select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.estimateBest {
+  overflow-wrap: anywhere;
+  padding-left: 10px;
+}
+.estimateBest strong {
+  display: block;
+  color: var(--accent);
+  font-size: clamp(18px, 2vw, 24px);
+  line-height: 1.55;
+  letter-spacing: -0.03em;
+}
+.estimateBox .plain {
+  color: var(--sub);
+  padding: 6px;
+}
+.estimateBox [role="alert"] {
+  grid-column: 1/-1;
+  color: var(--warning);
+  font-size: 14px;
+}
+.prices .modelName {
+  max-width: 230px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.modelName .copyCode {
+  flex-shrink: 0;
+  color: var(--sub);
+  padding: 6px;
+  border-radius: 6px;
+}
+.modelName .copyCode:hover {
+  background: var(--tint);
+  color: var(--accent);
+}
+.modelName .copyCode span {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.modelName .copyCode span:empty {
+  display: none;
+}
+.modelName + .chip {
+  margin: 3px 0 0;
+}
+.modelLinks {
+  gap: 12px;
+}
+.modelLinks a {
+  gap: 1px;
+}
+.prices .modelLinks a:not(.ant-btn),
+.modelLinks button {
+  background: none;
+  border: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+  padding: 5px 0;
+}
+.modelLinks :is(a, button):hover {
+  text-decoration: underline;
+}
+.guideModel {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 18px;
+  color: var(--sub);
+  font-size: 14px;
+}
+.guideModel select {
+  min-width: 0;
+  max-width: min(75%, 420px);
+  flex: 1;
+}
+@media (min-width: 831px) {
+  .prices :is(td, th) {
+    padding: 15px 12px;
+  }
+  .prices td:first-child,
+  .prices th:first-child {
+    padding-left: 20px;
+  }
+  .prices td:last-child,
+  .prices th:last-child {
+    padding-right: 20px;
+  }
+}
+@media (max-width: 1080px) {
+  .estimateBox {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .estimateLabel {
+    grid-column: span 2;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .estimateBest {
+    padding: 0;
+    grid-column: span 3;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .estimateBox .plain {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+  }
+}
+@media (max-width: 680px) {
+  .estimateBox {
+    padding: 12px;
+    gap: 9px;
+  }
+  .estimateBox input {
+    font-size: 16px;
+    padding: 0 6px;
+  }
+  .estimateBox label,
+  .estimateBox small {
+    font-size: 12px;
+  }
+  .priceTools select {
+    flex: 1 1 100%;
+  }
+  .estimateLabel {
+    gap: 5px;
+  }
+  .estimateLabel small {
+    display: none;
+  }
+  .estimateBest {
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+  .prices .chip {
+    flex-shrink: 0;
+  }
+  .prices td:first-child {
+    flex-wrap: wrap;
+  }
+  .prices .modelName {
+    max-width: 100%;
+  }
+  .modelName .copyCode span {
+    font-size: 0;
+  }
+  .modelLinks {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+}

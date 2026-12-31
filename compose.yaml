@@ -56,6 +56,7 @@ services:
       ROUTER_URL: ${ROUTER_URL:?请配置 RouterAPI 源}
       ROUTER_HOST: ${ROUTER_HOST:-}
       ROUTER_KEY: ${ROUTER_KEY:?请填写商业工作空间凭据}
+      ROUTER_PROVIDER_KEYS: ${ROUTER_PROVIDER_KEYS:-}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}

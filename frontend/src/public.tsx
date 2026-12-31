@@ -8,8 +8,6 @@ import {
   Activity,
   Sun,
   Moon,
-  Copy,
-  Check,
   ChevronRight,
   CodeXml,
   SquareTerminal,
@@ -20,40 +18,12 @@ import {
   Braces,
 } from "lucide-react";
 import { api, type PublicInfo } from "./api";
+import { CopyControl } from "./copy";
 import { Prices } from "./prices";
 import { StackArt } from "./art";
 import { Brand } from "./brand";
 import { useTheme } from "./theme";
 import { pages, guides, type GuideName, type PublicPath } from "./pages";
-
-/** 复制按钮仅用于公开地址和示例。内容变化时用 key 重新挂载，旧的异步结果不能误报新内容已复制。 */
-function CopyControl({ text, label }: { text: string; label: string }) {
-  const [status, setStatus] = useState("");
-  useEffect(() => {
-    if (!status) return;
-    const timer = window.setTimeout(() => setStatus(""), 1800);
-    return () => clearTimeout(timer);
-  }, [status]);
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(text);
-      setStatus("已复制");
-    } catch {
-      setStatus("请手动复制");
-    }
-  }
-  return (
-    <button
-      type="button"
-      onClick={copy}
-      aria-label={label}
-      className="copyCode"
-    >
-      {status === "已复制" ? <Check size={15} /> : <Copy size={15} />}
-      <span aria-live="polite">{status || "复制"}</span>
-    </button>
-  );
-}
 
 /** 首页与接入指南共用公开基址，静态文档使用构建域名，接管后与示例一起使用当前域名。 */
 function Endpoint({ origin }: { origin: string }) {
@@ -156,6 +126,9 @@ function Terms({ info }: { info?: PublicInfo }) {
         30 分钟后释放。账单有误请在 30
         日内提供请求编号申请核查，核实后按原消费金额退回余额。
       </p>
+      <p>
+        商家订阅免费。开启自动比价后，新请求只在已订阅商家中按同型号的最高预留金额比价，实际扣费以中选报价与用量为准。退订不取消已预留的请求。
+      </p>
       <h2>信息处理</h2>
       <p>
         请求内容经服务和上游供应商处理，请勿提交未获授权的敏感信息。本站默认不保存对话正文。账号、账务、审计数据用于履约与核查，请求明细保存
@@ -171,9 +144,9 @@ function Terms({ info }: { info?: PublicInfo }) {
 }
 
 /** 客户端示例在构建时以公开域名为基准，浏览器中用当前域名和最新可售模型替换占位值。 */
-function example(tab: GuideName, origin: string, info?: PublicInfo) {
+function example(tab: GuideName, origin: string, selected?: string) {
   const url = origin + "/v1",
-    model = String(info?.prices[0]?.model ?? "MODEL_ID");
+    model = selected || "MODEL_ID";
   const snippets: Record<GuideName, string> = {
     Codex: [
       'model_provider = "station"',
@@ -228,6 +201,47 @@ const icons = {
   curl: CodeXml,
 };
 
+/** 只接受最新公开目录中的型号，防止把分享链接中的任意参数插入可执行的命令。
+ * 指定的模型下架时保留占位符，让用户重新选择，不默默换成另一款计费模型。
+ */
+function useGuideModel(info?: PublicInfo, share = false) {
+  const [requested, setRequested] = useState("");
+  useEffect(() => {
+    if (share)
+      setRequested(new URLSearchParams(location.search).get("model") || "");
+  }, [share]);
+  const models = info?.prices.map((p) => String(p.model)) ?? [];
+  const selected = requested ? models.find((m) => m === requested) : models[0];
+  const suffix =
+    requested && selected ? "?model=" + encodeURIComponent(selected) : "";
+  const picker = models.length ? (
+    <label className="guideModel">
+      示例模型
+      <select
+        value={selected || ""}
+        onChange={(e) => {
+          setRequested(e.target.value);
+          if (share) {
+            const url = new URL(location.href);
+            url.searchParams.set("model", e.target.value);
+            history.replaceState(history.state, "", url);
+          }
+        }}
+      >
+        {!selected && (
+          <option value="" disabled>
+            原模型未开放，请重新选择
+          </option>
+        )}
+        {models.map((model) => (
+          <option key={model}>{model}</option>
+        ))}
+      </select>
+    </label>
+  ) : null;
+  return { selected, picker, suffix };
+}
+
 /** 复制与展示共用同一字符串。无脚本时保留可读、可选的示例。 */
 function Snippet({ text, name }: { text: string; name: GuideName }) {
   return (
@@ -247,6 +261,7 @@ function Snippet({ text, name }: { text: string; name: GuideName }) {
 /** 控制台内保留原位切换，公开教程使用真实链接，让每个客户端都有可分享的地址。 */
 export function Guide({ info }: { info: PublicInfo }) {
   const [active, setActive] = useState<GuideName>("Codex");
+  const { selected, picker, suffix } = useGuideModel(info);
   const guide = guides.find((x) => x.name === active)!;
   return (
     <section id="guide">
@@ -254,6 +269,7 @@ export function Guide({ info }: { info: PublicInfo }) {
       <p>
         请先将客户密钥设置为本机环境变量 <code>OPENAI_API_KEY</code>。
       </p>
+      {picker}
       <div
         className="clientNav"
         role="group"
@@ -273,9 +289,12 @@ export function Guide({ info }: { info: PublicInfo }) {
       {/* 保留按钮和焦点，只重建选中的示例，避免切换时沿用旧客户端的复制提示。 */}
       <div className="guideExample" key={active}>
         <p>{guide.setup}</p>
-        <Snippet name={active} text={example(active, location.origin, info)} />
+        <Snippet
+          name={active}
+          text={example(active, location.origin, selected)}
+        />
         <p className="note">
-          真实测试会消耗余额。<a href={guide.path}>查看完整教程 →</a>
+          真实测试会消耗余额。<a href={guide.path + suffix}>查看完整教程 →</a>
         </p>
       </div>
     </section>
@@ -293,6 +312,7 @@ function GuidePage({
   origin: string;
 }) {
   const current = guides.find((item) => item.path === path);
+  const { selected, picker, suffix } = useGuideModel(info, true);
   const links = [
     { path: "/guide/", name: "快速开始", icon: Zap },
     ...guides.map((item) => ({ ...item, icon: icons[item.name] })),
@@ -312,7 +332,7 @@ function GuidePage({
           {links.map(({ path: url, name, icon: Icon }) => (
             <a
               key={url}
-              href={url}
+              href={url + suffix}
               aria-current={path === url ? "page" : undefined}
             >
               {path === url && (
@@ -326,7 +346,7 @@ function GuidePage({
         {current ? (
           <article className="subpage tutorial">
             <div className="crumbs">
-              <a className="crumb" href="/guide/">
+              <a className="crumb" href={"/guide/" + suffix}>
                 接入指南
               </a>
               <ChevronRight size={14} />
@@ -343,13 +363,16 @@ function GuidePage({
                 </>
               )}
               请从 <a href="/prices/">模型价格</a>{" "}
-              页面选择已开放的模型，替换示例中的模型名。实际调用将消耗余额。
+              页面选择已开放的模型，替换示例中的模型名。使用自动比价密钥时，请先在
+              <a href="/app/#providers">商家市场</a>
+              订阅支持相应模型的商家。实际调用将消耗余额。
             </p>
             <h2>2. 配置 {current.name}</h2>
             <p>{current.setup}</p>
+            {picker}
             <Snippet
               name={current.name}
-              text={example(current.name, origin, info)}
+              text={example(current.name, origin, selected)}
             />
             <h2>3. 验证调用</h2>
             <p>{current.check}</p>
@@ -357,12 +380,21 @@ function GuidePage({
               查看使用记录
               <ArrowRight size={16} />
             </a>
+            {selected && (
+              <a
+                className="action"
+                href={"/app/#playground?model=" + encodeURIComponent(selected)}
+              >
+                在线试调 <ArrowRight size={16} />
+              </a>
+            )}
           </article>
         ) : (
           <article className="subpage startGuide">
             <h1>快速开始</h1>
             <p>选择你的客户端，按对应教程配置 API 地址、密钥和模型。</p>
             <Endpoint origin={origin} />
+            {picker}
             <h2>开始前的准备</h2>
             <ol className="steps">
               <li>
@@ -374,7 +406,10 @@ function GuidePage({
                 中创建客户密钥并立即保存。不要将密钥提交到代码仓库。
               </li>
               <li>
-                查看 <a href="/prices/">模型价格</a>，选用已开放的模型。
+                查看 <a href="/prices/">模型价格</a>
+                ，选用已开放的模型。需要自动比价时，先前往
+                <a href="/app/#providers">商家市场</a>
+                订阅可信商家，再在密钥的「模型权限」中开启跨商家自动比价。
               </li>
             </ol>
             <h2>可用接口</h2>

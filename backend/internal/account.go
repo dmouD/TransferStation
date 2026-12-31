@@ -2,11 +2,13 @@
 package station
 
 import (
+	"context"
 	"errors"
+	"strings"
+
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
-	"strings"
 )
 
 // public 仅展示已发布价格和说明，不泄露采购价、内部限额或渠道状态细节。
@@ -15,7 +17,7 @@ func (s *Server) public(c *gin.Context) error {
 	if err != nil {
 		return err
 	}
-	prices, err := s.rows(c, "SELECT DISTINCT ON(p.model) p.model,input,cached,output,context_limit,output_limit,compact FROM model_prices p JOIN models m USING(model) JOIN channel_models cm USING(model) JOIN channels ch ON ch.id=cm.channel WHERE m.active AND ch.active ORDER BY p.model,p.id DESC")
+	prices, err := s.rows(c, "SELECT DISTINCT ON(p.model) p.model,input,cached,output,context_limit,output_limit,compact FROM model_prices p JOIN models m USING(model) JOIN channel_models cm USING(model) JOIN channels ch ON ch.id=cm.channel WHERE p.provider IS NULL AND m.active AND ch.active ORDER BY p.model,p.id DESC")
 	if err != nil {
 		return err
 	}
@@ -39,6 +41,33 @@ func (s *Server) me(c *gin.Context) error {
 	return nil
 }
 
+// validateModels 只接受已上架的准确 ID，重复、拼错或下架的型号不能悄悄变成全量授权。
+// 编辑时允许保留原有的下架型号，实际转发仍受实时上架状态约束。
+func validateModels(ctx context.Context, tx pgx.Tx, models, previous []string) error {
+	if len(models) > 100 {
+		return fail(400, "每把密钥最多指定 100 个模型")
+	}
+	if len(models) == 0 {
+		return nil
+	}
+	for _, model := range models {
+		if !validName.MatchString(model) {
+			return fail(400, "模型 ID 格式无效")
+		}
+	}
+	var valid int
+	err := tx.QueryRow(ctx, `SELECT count(*) FROM models m WHERE m.model=ANY($1)
+ AND (m.model=ANY($2) OR (m.active AND EXISTS(SELECT 1 FROM model_prices p WHERE p.model=m.model AND p.provider IS NULL)
+ AND EXISTS(SELECT 1 FROM channel_models cm JOIN channels ch ON ch.id=cm.channel WHERE cm.model=m.model AND ch.active)))`, models, previous).Scan(&valid)
+	if err != nil {
+		return err
+	}
+	if valid != len(models) {
+		return fail(400, "模型重复或未开放，请刷新目录后重新选择")
+	}
+	return nil
+}
+
 // account 在提交后才返回新密钥明文。删除密钥仅做逻辑删除，保留历史账单和未结算预扣的关联。
 func (s *Server) account(c *gin.Context) error {
 	uid := c.GetInt("uid")
@@ -47,6 +76,12 @@ func (s *Server) account(c *gin.Context) error {
 		Name, Code, Old, Password string
 		Quota, Amount             int64
 		Active, Deleted           bool
+		Models                    []string
+		Market                    *bool // 省略时沿用原计费模式，只有新建和单独授权动作可写。
+	}
+	// 兼容只传名称和额度的旧创建表单。显式 null 常意味着客户端未能加载授权，不能当作全部开放。
+	if c.Param("action") == "create" {
+		b.Models = []string{}
 	}
 	if err := read(c, &b); err != nil {
 		return err
@@ -84,6 +119,9 @@ func (s *Server) account(c *gin.Context) error {
 			return err
 		})
 	case "create":
+		if b.Models == nil {
+			return fail(400, "请明确指定模型范围")
+		}
 		if strings.TrimSpace(b.Name) == "" || len(b.Name) > 96 {
 			return fail(400, "请填写密钥名称")
 		}
@@ -93,7 +131,12 @@ func (s *Server) account(c *gin.Context) error {
 			if _, err := tx.Exec(c, "SELECT id FROM users WHERE id=$1 FOR UPDATE", uid); err != nil {
 				return err
 			}
-			tag, err := tx.Exec(c, "INSERT INTO api_keys(uid,name,prefix,digest,quota) SELECT $1,$2,$3,$4,$5 FROM settings WHERE key_limit>(SELECT count(*) FROM api_keys WHERE uid=$1 AND NOT deleted)", uid, b.Name, raw[:13], s.digest("key", raw), b.Quota)
+			if err := validateModels(c, tx, b.Models, nil); err != nil {
+				return err
+			}
+			tag, err := tx.Exec(c, `INSERT INTO api_keys(uid,name,prefix,digest,quota,allowed_models,market)
+ SELECT $1,$2,$3,$4,$5,$6,coalesce($7,false) FROM settings
+ WHERE key_limit>(SELECT count(*) FROM api_keys WHERE uid=$1 AND NOT deleted)`, uid, b.Name, raw[:13], s.digest("key", raw), b.Quota, b.Models, b.Market)
 			if err != nil {
 				return err
 			}
@@ -107,7 +150,26 @@ func (s *Server) account(c *gin.Context) error {
 		}
 		c.JSON(200, gin.H{"secret": raw})
 		return nil
+	case "key-models":
+		// 独立动作只修改授权，防止旧客户端改额度、禁用时顺带清空范围。只有显式 [] 表示不限。
+		if b.Models == nil {
+			return fail(400, "请明确指定模型范围")
+		}
+		return pgx.BeginFunc(c, s.db, func(tx pgx.Tx) error {
+			var previous []string
+			if err := tx.QueryRow(c, "SELECT allowed_models FROM api_keys WHERE uid=$1 AND id=$2 AND NOT deleted FOR UPDATE", uid, b.ID).Scan(&previous); err != nil {
+				return err
+			}
+			if err := validateModels(c, tx, b.Models, previous); err != nil {
+				return err
+			}
+			_, err := tx.Exec(c, "UPDATE api_keys SET allowed_models=$3,market=coalesce($4,market) WHERE uid=$1 AND id=$2", uid, b.ID, b.Models, b.Market)
+			return err
+		})
 	case "key":
+		if b.Models != nil || b.Market != nil {
+			return fail(400, "请通过模型权限单独修改范围")
+		}
 		tag, err := s.db.Exec(c, "UPDATE api_keys SET active=$3,deleted=$4,quota=$5 WHERE uid=$1 AND id=$2 AND NOT deleted", uid, b.ID, b.Active && !b.Deleted, b.Deleted, b.Quota)
 		if err != nil {
 			return err

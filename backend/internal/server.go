@@ -36,6 +36,7 @@ type Server struct {
 	http                                    *http.Client
 	origin, router, host, key, secret, seed string
 	local                                   bool
+	providerKeys                            map[string]string // 启动时校验的商家编号到专用工作空间密钥映射，运行期只读。
 }
 
 // Open 区分本地开发与生产。明文转发仅允许回环地址，禁止跟随重定向把内部凭据发给其他服务。
@@ -55,6 +56,11 @@ func Open(ctx context.Context) (*Server, error) {
 	if !s.local && (os.Getenv("SMTP_HOST") == "" || !validEmail(os.Getenv("SMTP_FROM")) || !strings.HasPrefix(s.origin, "https://")) {
 		return nil, errors.New("须配置 SMTP，开发模式仅支持回环入口")
 	}
+	keys, err := providerCredentials(os.Getenv("ROUTER_PROVIDER_KEYS"), s.key)
+	if err != nil {
+		return nil, err
+	}
+	s.providerKeys = keys
 	opts, err := redis.ParseURL(os.Getenv("REDIS_URL"))
 	if err != nil {
 		return nil, errors.New("REDIS_URL 无效")
@@ -119,6 +125,10 @@ func respond(h handler) gin.HandlerFunc {
 		var f fault
 		var sql *pgconn.PgError
 		switch {
+		case errors.Is(err, context.Canceled) && c.Request.Context().Err() != nil:
+			// 切页会主动取消目录和账户查询，客户端已离开时无需写入 500 或触发服务故障告警。
+			c.Abort()
+			return
 		case errors.As(err, &f):
 		case errors.Is(err, pgx.ErrNoRows):
 			f = fault{404, "记录不存在或状态已变更"}
@@ -170,6 +180,10 @@ func (s *Server) API() *gin.Engine {
 	r.POST("/v1/responses/compact", respond(s.gateway))
 	u := r.Group("/api", respond(s.session))
 	u.GET("/me", respond(s.me))
+	u.GET("/usage", respond(s.usageReport))
+	u.GET("/market", respond(s.market))
+	u.POST("/market/compare", respond(s.compare))
+	u.POST("/subscriptions", respond(s.subscribe))
 	u.GET("/data/:table", respond(s.data))
 	u.POST("/account/:action", respond(s.account))
 	a := u.Group("/admin", respond(func(c *gin.Context) error {
@@ -180,6 +194,7 @@ func (s *Server) API() *gin.Engine {
 		return nil
 	}))
 	a.GET("/data/:table", respond(s.data))
+	a.GET("/market", respond(s.adminMarket))
 	a.POST("/:action", respond(s.admin))
 	return r
 }

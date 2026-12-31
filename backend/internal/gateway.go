@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,8 +24,10 @@ import (
 )
 
 type identity struct {
+	market                                   bool // 只有客户显式开启的密钥才使用订阅商家的报价。
 	uid, key, rpm, limit, capacity, keyLimit int
 	multiplier                               int64
+	models                                   []string // 空数组表示允许全部开放型号，非空时按完整 ID 匹配。
 }
 
 // identify 一次加载帐户、密钥和全局限制。只有客户密钥可调用，拒绝 rp- 或浏览器 Cookie。
@@ -34,7 +37,7 @@ func (s *Server) identify(c *gin.Context) (identity, error) {
 	if !ok || !strings.EqualFold(scheme, "Bearer") || !strings.HasPrefix(v, "sk-ts-") {
 		return k, fail(401, "需要客户 API 密钥")
 	}
-	err := s.db.QueryRow(c, "SELECT u.id,k.id,u.rpm,u.concurrency,s.capacity,s.key_concurrency,g.multiplier FROM api_keys k JOIN users u ON u.id=k.uid JOIN pricing_groups g ON g.id=k.group_id CROSS JOIN settings s WHERE k.digest=$1 AND k.active AND NOT k.deleted AND NOT u.banned", s.digest("key", v)).Scan(&k.uid, &k.key, &k.rpm, &k.limit, &k.capacity, &k.keyLimit, &k.multiplier)
+	err := s.db.QueryRow(c, "SELECT u.id,k.id,u.rpm,u.concurrency,s.capacity,s.key_concurrency,g.multiplier,k.allowed_models,k.market FROM api_keys k JOIN users u ON u.id=k.uid JOIN pricing_groups g ON g.id=k.group_id CROSS JOIN settings s WHERE k.digest=$1 AND k.active AND NOT k.deleted AND NOT u.banned", s.digest("key", v)).Scan(&k.uid, &k.key, &k.rpm, &k.limit, &k.capacity, &k.keyLimit, &k.multiplier, &k.models, &k.market)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return k, fail(401, "密钥无效或已停用")
 	}
@@ -77,7 +80,14 @@ func (s *Server) acquire(ctx context.Context, k identity, id string) (func(), er
 }
 
 // upstream 不复用外部请求头。RouterAPI 使用工作空间域名核对 Host，不能携带客户站点的 Origin。
-func (s *Server) upstream(ctx context.Context, path string, b []byte, session string) (*http.Response, error) {
+func (s *Server) upstream(ctx context.Context, path string, b []byte, session, provider string) (*http.Response, error) {
+	key := s.key
+	if provider != "" {
+		key = s.providerKeys[provider]
+		if key == "" {
+			return nil, fail(409, "商家尚未配置")
+		}
+	}
 	method := "GET"
 	if b != nil {
 		method = "POST"
@@ -89,7 +99,7 @@ func (s *Server) upstream(ctx context.Context, path string, b []byte, session st
 	if s.host != "" {
 		req.Host = s.host
 	}
-	req.Header.Set("Authorization", "Bearer "+s.key)
+	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
 	if session != "" {
 		req.Header.Set("Session-Id", session)
@@ -98,20 +108,25 @@ func (s *Server) upstream(ctx context.Context, path string, b []byte, session st
 }
 
 // catalog 使用实际上游通过质检的模型集合，展示前还要与本地启用且已定价的型号求交集。
-func (s *Server) catalog(ctx context.Context) ([]string, error) {
+func (s *Server) catalog(ctx context.Context, provider string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	res, err := s.upstream(ctx, "/v1/models", nil, "")
+	res, err := s.upstream(ctx, "/v1/models", nil, "", provider)
 	if err != nil {
 		return nil, fail(502, "上游连接失败")
 	}
 	defer res.Body.Close()
 	var data struct{ Data []struct{ ID string } }
-	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&data) != nil {
+	payload, err := io.ReadAll(io.LimitReader(res.Body, (2<<20)+1))
+	if res.StatusCode != 200 || err != nil || len(payload) > 2<<20 || json.Unmarshal(payload, &data) != nil || data.Data == nil {
 		return nil, fail(502, "无法获取上游目录")
 	}
 	ids := []string{}
 	for _, x := range data.Data {
+		// 缺少 ID 的异常目录不能作为“型号不存在”的证据，否则会误选下一家更贵的报价。
+		if strings.TrimSpace(x.ID) == "" || x.ID != strings.TrimSpace(x.ID) {
+			return nil, fail(502, "上游目录包含无效模型编号")
+		}
 		ids = append(ids, x.ID)
 	}
 	return ids, nil
@@ -186,13 +201,13 @@ func checkItems(v any) bool {
 
 // prepare 限制可计费功能，并为客户提供独立的缓存与前序响应命名空间。
 // 服务端托管工具可能单独扣费，因此只放行本地工具和不执行外部调用的定义。
-func (s *Server) prepare(c *gin.Context, k identity, b map[string]json.RawMessage, p price) (string, int, error) {
+func (s *Server) prepare(c *gin.Context, k identity, b map[string]json.RawMessage, p *price) (string, int, error) {
 	bad := fail(400, "请求包含未开放的能力或参数")
 	compact := strings.HasSuffix(c.Request.URL.Path, "/compact")
 	if compact && !p.Compact {
 		return "", 0, fail(400, "当前模型未开放 Compact")
 	}
-	if b["conversation"] != nil || b["prompt"] != nil || b["background"] != nil && string(b["background"]) != "false" || b["service_tier"] != nil && str(b["service_tier"]) != "default" && str(b["service_tier"]) != "auto" {
+	if b["provider"] != nil || b["channel"] != nil || b["router"] != nil || b["conversation"] != nil || b["prompt"] != nil || b["background"] != nil && string(b["background"]) != "false" || b["service_tier"] != nil && str(b["service_tier"]) != "default" && str(b["service_tier"]) != "auto" {
 		return "", 0, bad
 	}
 	if stream := string(b["stream"]); stream != "" && stream != "false" && (compact || stream != "true") {
@@ -215,14 +230,16 @@ func (s *Server) prepare(c *gin.Context, k identity, b map[string]json.RawMessag
 			}
 		}
 	}
+	var previous string
 	if raw := b["previous_response_id"]; raw != nil && string(raw) != "null" {
-		var ok bool
-		err := s.db.QueryRow(c, "SELECT EXISTS(SELECT FROM response_bindings WHERE digest=$1 AND uid=$2 AND model=$3 AND created>now()-interval '30 days')", s.digest("response", str(raw)), k.uid, str(b["model"])).Scan(&ok)
+		// 绑定检查发生在任何商家目录查询前。切换计费模式不得把原响应编号交给别的商家。
+		err := s.db.QueryRow(c, `SELECT coalesce(provider,'') FROM response_bindings WHERE digest=$1 AND uid=$2 AND model=$3
+ AND (provider IS NOT NULL)=$4 AND created>now()-interval '30 days'`, s.digest("response", str(raw)), k.uid, str(b["model"]), k.market).Scan(&previous)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", 0, fail(409, "前序响应不可用，请开启新对话")
+		}
 		if err != nil {
 			return "", 0, err
-		}
-		if !ok {
-			return "", 0, fail(409, "前序响应不可用，请开启新对话")
 		}
 	}
 	out := p.OutputLimit
@@ -233,6 +250,15 @@ func (s *Server) prepare(c *gin.Context, k identity, b map[string]json.RawMessag
 		b["max_output_tokens"] = json.RawMessage(strconv.Itoa(out))
 	}
 	ns := fmt.Sprintf("customer:%d", k.uid)
+	if k.market {
+		selected, err := s.bestOffer(c.Request.Context(), k, str(b["model"]), previous, out, compact)
+		if err != nil {
+			return "", 0, err
+		}
+		*p = selected
+		// 在租户隔离基础上按商家再次分隔缓存和会话提示，实际会话调度仍由 RouterAPI 执行。
+		ns += ":provider:" + selected.Provider
+	}
 	session := ""
 	for _, name := range []string{"session-id", "session_id", "x-session-id", "thread-id", "thread_id"} {
 		if x := c.GetHeader(name); x != "" {
@@ -270,11 +296,25 @@ func (s *Server) gateway(c *gin.Context) error {
 	}
 	ctx := c.Request.Context()
 	if c.Request.Method == "GET" {
-		ids, e := s.catalog(ctx)
+		if k.market {
+			rows, e := s.marketModels(ctx, k)
+			if e != nil {
+				return e
+			}
+			c.Header("X-Station-Pricing", "market")
+			c.JSON(200, gin.H{"object": "list", "data": rows})
+			return nil
+		}
+		c.Header("X-Station-Pricing", "standard")
+		ids, e := s.catalog(ctx, "")
 		if e != nil {
 			return e
 		}
-		rows, e := s.rows(ctx, "SELECT m.model AS id,'model' AS object,'station' AS owned_by FROM models m JOIN channel_models cm USING(model) JOIN channels ch ON ch.id=cm.channel WHERE m.active AND ch.active AND m.model=ANY($1) AND EXISTS(SELECT FROM model_prices p WHERE p.model=m.model) ORDER BY m.model", ids)
+		rows, e := s.rows(ctx, `SELECT DISTINCT m.model AS id,'model' AS object,'station' AS owned_by
+ FROM models m JOIN channel_models cm USING(model) JOIN channels ch ON ch.id=cm.channel
+ JOIN api_keys k ON k.id=$2 AND k.active AND NOT k.deleted AND NOT k.market
+ WHERE m.active AND ch.active AND m.model=ANY($1) AND EXISTS(SELECT FROM model_prices p WHERE p.model=m.model AND p.provider IS NULL)
+ AND (cardinality(k.allowed_models)=0 OR m.model=ANY(k.allowed_models)) ORDER BY id`, ids, k.key)
 		if e != nil {
 			return e
 		}
@@ -302,15 +342,18 @@ func (s *Server) gateway(c *gin.Context) error {
 		return err
 	}
 	model := str(body["model"])
+	if len(k.models) > 0 && !slices.Contains(k.models, model) {
+		return fail(403, "密钥未授权此模型")
+	}
 	var p price
-	err = s.db.QueryRow(ctx, "SELECT "+priceCols+" FROM model_prices p JOIN models m ON m.model=p.model JOIN channel_models cm ON cm.model=m.model JOIN channels ch ON ch.id=cm.channel WHERE p.model=$1 AND m.active AND ch.active ORDER BY p.id DESC LIMIT 1", model).Scan(p.fields()...)
+	err = s.db.QueryRow(ctx, "SELECT "+priceCols+" FROM model_prices p JOIN models m ON m.model=p.model JOIN channel_models cm ON cm.model=m.model JOIN channels ch ON ch.id=cm.channel WHERE p.model=$1 AND p.provider IS NULL AND m.active AND ch.active ORDER BY p.id DESC LIMIT 1", model).Scan(p.fields()...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fail(404, "模型未开放")
 	}
 	if err != nil {
 		return err
 	}
-	session, maxOut, err := s.prepare(c, k, body, p)
+	session, maxOut, err := s.prepare(c, k, body, &p)
 	if err != nil {
 		return err
 	}
@@ -322,6 +365,10 @@ func (s *Server) gateway(c *gin.Context) error {
 	if err = s.reserve(ctx, k, id, model, path, p, maxOut); err != nil {
 		return err
 	}
+	if p.Provider != "" {
+		c.Header("X-Station-Provider", p.Provider)
+	}
+	c.Header("X-Station-Price-Id", strconv.Itoa(p.ID))
 	start := time.Now()
 	result := outcome{status: 502}
 	defer func() {
@@ -336,7 +383,7 @@ func (s *Server) gateway(c *gin.Context) error {
 		}
 	}()
 	// 不对 POST 发起任何业务重试。网络错误无法证明供应商没有执行推理。
-	res, err := s.upstream(ctx, path, wire, session)
+	res, err := s.upstream(ctx, path, wire, session, p.Provider)
 	if err != nil {
 		return fail(502, "上游响应超时或中断")
 	}
