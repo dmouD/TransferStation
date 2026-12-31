@@ -35,6 +35,29 @@
 .marketTitle a svg {
   vertical-align: -2px;
 }
+.marketLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin-top: 10px;
+  font-size: 14px;
+}
+.marketLinks a {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent);
+}
+.marketLinks a:hover {
+  text-decoration: underline;
+}
+.marketBlank .marketLinks {
+  justify-content: center;
+  margin-top: 18px;
+}
+.marketBlank .marketLinks svg {
+  margin: 0;
+}
 .comparison {
   scroll-margin-top: 18px;
 }

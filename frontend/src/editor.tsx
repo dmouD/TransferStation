@@ -60,6 +60,22 @@ export function Editor({
   const [busy, setBusy] = useState(false),
     [secret, setSecret] = useState("");
   const { message } = App.useApp();
+  const [editor] = Form.useForm<Row>();
+  const pricing =
+    action.path === "admin/offer" || action.path === "admin/price";
+  const currency =
+    Form.useWatch("currency", editor) ?? action.initial?.currency;
+  // 只响应运营主动切换币种。打开已有报价时保留原汇率和三项采购价，
+  // 切回原币种也必须重新填写，不能用 resetFields 恢复旧金额或误填零成本。
+  const changeCurrency = (changed: Partial<Row>) => {
+    if (!pricing || !changed.currency || changed.currency === currency) return;
+    editor.setFieldsValue({
+      fx: changed.currency === "CNY" ? "1.00" : "",
+      buyinput: "",
+      buycached: "",
+      buyoutput: "",
+    });
+  };
   // “全部”必须显式选择。清空多选框不能把受限密钥意外升级为可调用全部模型。
   const [models, setModels] = useState(action.modelScope ?? []);
   const [limited, setLimited] = useState(models.length > 0);
@@ -118,6 +134,22 @@ export function Editor({
         if (v == null || v === "") continue;
         body[name] = type === "money" ? micros(v) : v;
       }
+      if (pricing) {
+        // 采购金额以所选币种的百万分之一提交。区分漏填和明确的零成本，
+        // 避免缺失字段在服务端被整数默认值替代。
+        for (const key of ["buyinput", "buycached", "buyoutput"]) {
+          const value = body[key];
+          if (typeof value !== "number" || value < 0)
+            throw new Error("请完整填写三项非负采购价");
+        }
+        if (
+          (body.currency !== "CNY" && body.currency !== "USD") ||
+          typeof body.fx !== "number" ||
+          body.fx <= 0 ||
+          (body.currency === "CNY" && body.fx !== 1000000)
+        )
+          throw new Error("请核对采购币种和汇率");
+      }
       const res = await api<{ secret?: string; codes?: string[] }>(
         action.path,
         body,
@@ -158,16 +190,28 @@ export function Editor({
       keyboard={!busy}
     >
       {action.description && <p>{action.description}</p>}
-      <Form layout="vertical" initialValues={values} onFinish={submit}>
+      <Form
+        form={editor}
+        layout="vertical"
+        initialValues={values}
+        onValuesChange={changeCurrency}
+        onFinish={submit}
+      >
         {action.fields.map(([name, label, kind, optional]) => (
           <Form.Item
             key={name}
             name={name}
             label={label}
+            extra={
+              pricing && name === "currency"
+                ? "切换币种会清空三项采购价。人民币汇率固定为 1，美元汇率需重新填写。"
+                : undefined
+            }
             valuePropName={kind === "bool" ? "checked" : "value"}
             rules={[
               {
                 required: kind !== "bool" && !optional,
+                ...(pricing && kind === "money" && { whitespace: true }),
                 message: "请填写" + label,
               },
             ]}
@@ -195,7 +239,10 @@ export function Editor({
                 }))}
               />
             ) : (
-              <Input inputMode={kind === "money" ? "decimal" : "text"} />
+              <Input
+                inputMode={kind === "money" ? "decimal" : "text"}
+                readOnly={pricing && name === "fx" && currency === "CNY"}
+              />
             )}
           </Form.Item>
         ))}

@@ -158,14 +158,17 @@ func (s *Server) adminMarket(c *gin.Context) error {
 	}
 	ids := pools.providerIDs()
 	providers, err := s.rows(c, `SELECT v.*,v.id=ANY($1) AS configured,
+ a.id IS NOT NULL AS managed,a.id AS application_id,
  (SELECT count(*) FROM provider_subscriptions WHERE provider=v.id) AS subscribers
- FROM providers v ORDER BY v.id`, ids)
+ FROM providers v LEFT JOIN merchant_applications a ON a.provider=v.id AND a.status='approved'
+ ORDER BY v.id`, ids)
 	if err != nil {
 		return err
 	}
-	offers, err := s.rows(c, `SELECT p.*, s.id IS NOT NULL AND p.provider=ANY($1) AS available
- FROM current_prices p LEFT JOIN sellable_offers s ON s.id=p.id
- WHERE p.provider IS NOT NULL ORDER BY p.provider,p.model`, ids)
+	offers, err := s.rows(c, localOffers+`SELECT p.*, `+offerState+`
+ FROM current_prices p JOIN current_prices b ON b.provider IS NULL AND b.model=p.model
+ LEFT JOIN live s ON s.id=p.id
+ WHERE p.provider IS NOT NULL ORDER BY p.provider,p.model`, s.legacyOfferProviders(), s.routes.origins)
 	if err != nil {
 		return err
 	}

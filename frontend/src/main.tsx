@@ -27,7 +27,7 @@ function legacy() {
     return true;
   }
   if (
-    /^(login|register|reset|overview|keys|providers|topups|playground|usage|requests|ledger|models|docs|profile|admin\/[a-z]+)$/.test(
+    /^(login|register|reset|overview|keys|providers|merchant|alerts|topups|playground|usage|requests|ledger|models|docs|profile|admin\/[a-z]+)$/.test(
       hash.split("?")[0],
     )
   ) {

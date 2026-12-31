@@ -1,0 +1,168 @@
+/* 低价提醒使用工作区的用色与字号。窄屏把报价、规格和链接分行，
+   避免同商家长名称或六位微元精度迫使整页水平滚动。 */
+.priceAlerts {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.priceAlerts .panel {
+  min-width: 0;
+  margin: 0;
+}
+.priceAlerts h3 {
+  margin: 0;
+}
+.priceAlerts p,
+.priceAlertHeading span,
+.priceAlertRow :is(span, time),
+.priceAlertEmpty {
+  color: var(--sub);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.priceAlerts p {
+  margin: 0;
+}
+.priceAlerts h3 + p {
+  margin-top: 6px;
+  font-size: 14px;
+}
+.priceAlertControls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin: 20px 0;
+}
+.priceAlertControls > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: start;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  padding: 16px;
+}
+.priceAlertControls p {
+  margin-top: 4px;
+}
+.priceAlertControls svg,
+.priceAlertFormula svg,
+.priceAlertEmpty > svg {
+  color: var(--accent);
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+.priceAlertFormula,
+.priceAlertHeading,
+.priceAlertFeedActions,
+.priceAlerts a,
+.priceAlertQuote > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.priceAlertFormula {
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+.priceAlertHeading {
+  justify-content: space-between;
+}
+.priceAlertProduct .alertUnread {
+  color: var(--accent);
+  font-weight: 600;
+  margin-inline-start: 10px;
+}
+.priceAlertList {
+  margin: 16px 0 0;
+  list-style: none;
+  padding: 0;
+}
+.priceAlertRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) auto;
+  gap: 12px 24px;
+  align-items: center;
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.priceAlertRow:last-child {
+  padding-bottom: 0;
+}
+.priceAlertProduct,
+.priceAlertQuote,
+.priceAlertAction,
+.priceAlertEmpty {
+  display: grid;
+  gap: 4px;
+}
+.priceAlertProduct strong {
+  font-size: 15px;
+}
+.priceAlertQuote b {
+  font-size: 18px;
+  letter-spacing: -0.025em;
+}
+.priceAlertAction {
+  justify-items: end;
+  gap: 8px;
+}
+.priceAlertAction span[data-active="true"] {
+  color: var(--safe);
+}
+.priceAlerts a {
+  color: var(--accent);
+  font-size: 14px;
+  gap: 4px;
+  text-decoration: none;
+}
+.priceAlerts a:hover {
+  text-decoration: underline;
+}
+.priceAlerts a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+.priceAlertEmpty {
+  justify-items: center;
+  gap: 12px;
+  padding: 42px 0;
+}
+@media (max-width: 980px) {
+  .priceAlertControls {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .priceAlertRow {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .priceAlertAction {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+}
+@media (max-width: 600px) {
+  .priceAlertControls > div {
+    padding: 12px;
+    gap: 8px;
+  }
+  .priceAlertRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .priceAlertAction {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    grid-column: auto;
+    grid-row: auto;
+  }
+  .priceAlerts a {
+    min-height: 40px;
+  }
+}

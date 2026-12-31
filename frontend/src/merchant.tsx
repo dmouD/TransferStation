@@ -12,6 +12,10 @@ export interface Provider {
   active: boolean;
   subscribed?: boolean;
   configured?: boolean;
+  /** 仅运营可见。有效属主的零售价必须通过商家中心提交。 */
+  managed?: boolean;
+  /** 运营修改采购时回传有效经营代次，避免归属变化后沿用旧页面。 */
+  application_id?: number | null;
   subscribers?: number;
 }
 /** missing 表示没有线路具备对应能力。unavailable 表示线路具备能力但已停用或冷却。 */

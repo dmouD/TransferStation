@@ -27,6 +27,9 @@ export interface Profile {
     balance: number;
     held: number;
     low_balance: number;
+    /** 仅表示是否需要显示未读提示，收件内容由客户进入提醒页时读取。 */
+    alerts_enabled?: boolean;
+    alerts_unread?: boolean;
     rpm: number;
     concurrency: number;
   };
@@ -107,3 +110,24 @@ export function estimate(
 /** 模型首发倍率为 1，预留额按全窗口输入加最大输出计算，向上取整到微元。 */
 export const hold = (p: Row) =>
   estimate(p, Number(p.context_limit), 0, Number(p.output_limit));
+
+/** 供入驻、报价、提醒等短请求使用。网络长时间无应答时结束等待，避免确认框一直锁住。
+ * 组件卸载由外部信号取消并忽略结果，30 秒超时则必须让调用方显示核对入口，写请求不会自动重发。
+ */
+export async function timedApi<T = Row>(
+  path: string,
+  body: object | undefined,
+  signal: AbortSignal,
+) {
+  const pending = new AbortController();
+  const abort = () => pending.abort();
+  if (signal.aborted) abort();
+  else signal.addEventListener("abort", abort);
+  const timeout = window.setTimeout(abort, 30_000);
+  try {
+    return await api<T>(path, body, pending.signal);
+  } finally {
+    window.clearTimeout(timeout);
+    signal.removeEventListener("abort", abort);
+  }
+}

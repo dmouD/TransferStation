@@ -2,6 +2,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { TOTP } from "otpauth";
 import { randomBytes } from "node:crypto";
+import { verifyMerchantFlow } from "./merchantFlow";
 
 /** 登录时普通客户留空动态码，管理员测试从隔离配置获取本轮一次性验证码。 */
 async function login(
@@ -33,7 +34,7 @@ async function login(
 test("人工发码、邮箱注册、充值、流式调用与账单查询", async ({ browser }) => {
   test.skip(!process.env.TS_BROWSER_TEST, "须使用测试数据库运行");
   const direct = process.env.TS_DIRECT_TEST === "1";
-  if (direct) test.setTimeout(105000);
+  test.setTimeout(150000);
   const errors: string[] = [];
   const id = randomBytes(6).toString("hex");
   const email = id + "@example.test",
@@ -190,8 +191,6 @@ test("人工发码、邮箱注册、充值、流式调用与账单查询", async
     await editor.locator("button[type=submit]").click();
     await expect(quoteRow).toContainText(state);
   }
-  await admin.close();
-
   const page = await browser.newPage();
   page.on("pageerror", (e) => errors.push(e.message));
   // 公开目录应立即反映刚发布的单价和模型，无须重新构建页面。
@@ -355,6 +354,8 @@ test("人工发码、邮箱注册、充值、流式调用与账单查询", async
   await expect(north.getByRole("button", { name: "订阅商家" })).toBeVisible();
   await page.getByLabel("最大输出 Token").fill("256");
   await expect(winner).toContainText("南星模型");
+  await verifyMerchantFlow(admin, page);
+  await admin.close();
   await page.getByRole("link", { name: "控制台" }).click();
   await page.getByRole("button", { name: "切换主题" }).click();
   await page.setViewportSize({ width: 390, height: 844 });

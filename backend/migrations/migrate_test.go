@@ -13,10 +13,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// TestUpgradeKeyModels 覆盖空库、002、003 、商家比价的 004 和已登记独立授权的 006。重启不能重置
+// TestUpgradeKeyModels 覆盖空库、002、003、商家比价的 004、独立调度的 006 和多协议 007。重启不能重置
 // 旧密钥权限、在途冻结与前序响应归属，也不能把授权自动导入独立线路表。
 func TestUpgradeKeyModels(t *testing.T) {
-	for _, version := range []string{"empty", "002", "003", "004", "006"} {
+	for _, version := range []string{"empty", "002", "003", "004", "006", "007"} {
 		t.Run(version, func(t *testing.T) { upgradeExisting(t, version) })
 	}
 }
@@ -69,11 +69,19 @@ func upgradeExisting(t *testing.T, version string) {
 			t.Fatal(err)
 		}
 		check("全部迁移各执行一次", "SELECT array_agg(version ORDER BY version)=$1 FROM schema_migrations", versions)
-		if version == "006" {
-			check("006 的模拟密文不变，旧线路和历史请求仍使用 Responses", `SELECT
+		check("既有主体不被自动认领，无提案、采购草稿或提醒设置", `SELECT
+ NOT EXISTS(SELECT FROM merchant_applications) AND NOT EXISTS(SELECT FROM merchant_proposals)
+ AND NOT EXISTS(SELECT FROM merchant_procurement) AND NOT EXISTS(SELECT FROM price_alert_settings)
+ AND NOT EXISTS(SELECT FROM price_alert_events) AND NOT EXISTS(SELECT FROM price_alert_inbox)`)
+		if version == "006" || version == "007" {
+			check("模拟密文不变，历史线路与请求保持原协议", `SELECT
  (SELECT count(*)=1 FROM upstream_routes) AND EXISTS(SELECT FROM upstream_routes
  WHERE id='primary' AND protocol='responses' AND active AND compact AND generation=2 AND revision=3
- AND key_ciphertext=repeat('x',40)::bytea) AND NOT EXISTS(SELECT FROM requests WHERE upstream_protocol<>'responses')`)
+ AND key_ciphertext=repeat('x',40)::bytea) AND NOT EXISTS(SELECT FROM requests WHERE id<>'inflight' AND upstream_protocol<>'responses')`)
+			if version >= "007" {
+				check("多协议在途记录已保留", `SELECT EXISTS(SELECT FROM requests r JOIN billing_reservations b ON r.id=b.request_id
+ WHERE r.id='inflight' AND r.upstream_protocol='messages' AND r.endpoint='/v1/chat/completions' AND b.output_limit=100)`)
+			}
 			return
 		}
 		check("独立线路及健康表未自动填入配置", "SELECT NOT EXISTS(SELECT FROM upstream_routes) AND NOT EXISTS(SELECT FROM route_health)")
@@ -96,8 +104,11 @@ func upgradeExisting(t *testing.T, version string) {
 	if version >= "004" {
 		before = append(before, "004_provider_market.sql")
 	}
-	if version == "006" {
+	if version >= "006" {
 		before = append(before, "005_upstream_routes.sql", "006_routing.sql")
+	}
+	if version >= "007" {
+		before = append(before, "007_protocols.sql")
 	}
 	for _, v := range before {
 		data, err := files.ReadFile(v)
@@ -148,10 +159,15 @@ func upgradeExisting(t *testing.T, version string) {
  INSERT INTO model_prices(provider,model,input,cached,output,buy_input,buy_cached,buy_output,currency,fx,context_limit,output_limit,compact)
  VALUES('north','demo',40000,10000,150000,0,0,0,'CNY',1000000,2000,100,true)`)
 	}
-	if version == "006" {
+	if version >= "006" {
 		// 验证迁移只标注已有协议，不需要获得解密主密钥，也不能替运营重置原来的启停和版本。
 		exec(`INSERT INTO upstream_routes(id,provider,origin,key_ciphertext,key_digest,priority,weight,active,compact,generation,revision)
  VALUES('primary','station','https://example.test',repeat('x',40)::bytea,repeat('1',64),1,1,true,true,2,3)`)
+	}
+	if version >= "007" {
+		// 在途请求在 007 已冻结协议和输出上限，新增的商家角色及报价任务均不能改动它们。
+		exec(`UPDATE requests SET upstream_protocol='messages',endpoint='/v1/chat/completions' WHERE id='inflight';
+ UPDATE billing_reservations SET output_limit=100 WHERE request_id='inflight'`)
 	}
 	// 初次升级不替客户开启新策略，随后保存的显式设置也不能因服务重启丢失。
 	routing := "{}"

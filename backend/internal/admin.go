@@ -113,6 +113,8 @@ func audit(ctx context.Context, tx pgx.Tx, actor int, action, target string) err
 
 // adminInput 的金额均由前端转为整数微元。reference 为外部收款凭证或资金调整业务号，不允许用随机编号规避重复校验。
 type adminInput struct {
+	// ApplicationID 仅在已绑定商家的采购编辑中携带。撤销后旧表单不能沿用先前的售卖权限。
+	ApplicationID                                                                                             int `json:"application_id"`
 	Provider, Name, Description                                                                               string
 	ID, Quantity, Concurrency, RPM, Capacity, KeyLimit, KeyConcurrency, AlertCount, ContextLimit, OutputLimit int
 	Amount, Input, Cached, Output, BuyInput, BuyCached, BuyOutput, FX, RouterTokens                           int64
@@ -198,6 +200,9 @@ func (s *Server) admin(c *gin.Context) error {
 			err = exec("UPDATE users SET banned=$2,concurrency=$3,rpm=$4 WHERE id=$1", b.ID, b.Banned, b.Concurrency, b.RPM)
 			if err == nil && b.Banned {
 				_, err = tx.Exec(c, "DELETE FROM sessions WHERE uid=$1", b.ID)
+				if err == nil {
+					err = invalidateProposals(c, tx, actor, "", "", b.ID, "经营账号已停用，请在恢复后重新提交")
+				}
 			}
 		case "adjust", "refund":
 			if !validName.MatchString(b.Reference) || b.Amount == 0 || b.Amount > 1000000000000 || b.Amount < -1000000000000 || len(strings.TrimSpace(b.Reason)) == 0 || len(b.Reason) > 500 {
@@ -218,48 +223,14 @@ func (s *Server) admin(c *gin.Context) error {
 		case "provider":
 			target = fmt.Sprintf("%s active=%t", b.Provider, b.Active)
 			err = s.saveProvider(c, tx, b)
+			if err == nil && !b.Active {
+				err = invalidateProposals(c, tx, actor, b.Provider, "", 0, "商家已暂停销售，请在恢复后重新提交")
+			}
 		case "price", "offer":
 			if (a == "offer") != (b.Provider != "") {
 				return invalid
 			}
-			if a == "offer" {
-				if err = s.offerLimits(c, tx, &b); err != nil {
-					return err
-				}
-			}
-			// 控制台使用安全整数传递单价和汇率，避免合法的低用量金额掩盖超精度单价。
-			if max(b.Input, b.Cached, b.Output, b.BuyInput, b.BuyCached, b.BuyOutput, b.FX) > 9000000000000000 {
-				return invalid
-			}
-			if !validName.MatchString(b.Model) || (b.Currency != "USD" && b.Currency != "CNY") || b.Currency == "CNY" && b.FX != 1000000 {
-				return invalid
-			}
-			// 校验整笔金额上界，不能等客户已发出请求后才发现价格乘积溢出。
-			upper := usage{Input: int64(b.ContextLimit), Output: int64(b.OutputLimit)}
-			if _, e := quote(upper, b.Input, b.Cached, b.Output, 10000, 10000); e != nil {
-				return invalid
-			}
-			if _, e := quote(upper, max(b.BuyInput, b.BuyCached), 0, b.BuyOutput, b.FX, 1000000); e != nil {
-				return invalid
-			}
-			target = b.Model
-			if a == "price" {
-				if err = exec("INSERT INTO models VALUES($1,$2) ON CONFLICT(model) DO UPDATE SET active=excluded.active", target, b.Active); err != nil {
-					return err
-				}
-				if _, err = tx.Exec(c, "INSERT INTO channel_models VALUES('router',$1) ON CONFLICT DO NOTHING", target); err != nil {
-					return err
-				}
-			} else {
-				target = fmt.Sprintf("%s/%s offered=%t", b.Provider, b.Model, b.Active)
-			}
-			// 标准价和商家价共用不可变版本，只有标准价动作能修改全局型号和通道映射。
-			var version int
-			err = tx.QueryRow(c, `INSERT INTO model_prices(model,input,cached,output,buy_input,buy_cached,buy_output,currency,fx,context_limit,output_limit,compact,provider,offered)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NULLIF($13::text,''),$14) RETURNING id`, b.Model, b.Input, b.Cached, b.Output, b.BuyInput, b.BuyCached, b.BuyOutput, b.Currency, b.FX, b.ContextLimit, b.OutputLimit, b.Compact, b.Provider, a == "price" || b.Active).Scan(&version)
-			if a == "offer" {
-				target += fmt.Sprintf(" v%d", version)
-			}
+			target, err = s.setAdminPrice(c, tx, actor, b)
 		case "settings":
 			if b.Site == "" || len(b.Site) > 96 || len(b.Purchase)+len(b.Announcement) > 4000 {
 				return invalid

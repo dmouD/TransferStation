@@ -32,7 +32,9 @@ func (s *Server) public(c *gin.Context) error {
 
 // me 账单按上海时间自然日展示，用户能区分总余额和当前仍可消费的部分。
 func (s *Server) me(c *gin.Context) error {
-	users, err := s.rows(c, "SELECT u.id,email,admin,balance,held,low_balance,concurrency,rpm FROM users u JOIN wallets w ON uid=id WHERE id=$1", c.GetInt("uid"))
+	// 首次读取会话时只附带开关与未读标志，避免首页再发一次请求或加载整个报价收件箱。
+	users, err := s.rows(c, `SELECT u.id,u.email,u.admin,w.balance,w.held,u.low_balance,u.concurrency,u.rpm,`+alertFlags+`
+ FROM users u JOIN wallets w ON w.uid=u.id LEFT JOIN price_alert_settings a ON a.uid=u.id WHERE u.id=$1`, c.GetInt("uid"))
 	if err != nil {
 		return err
 	}

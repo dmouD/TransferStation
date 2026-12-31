@@ -79,6 +79,20 @@ export function Market({
   );
 }
 
+/** 目录为空时仍可提前设置提醒或提交申请。两项都需要客户显式确认，访问链接不会代为订阅。 */
+function MarketLinks() {
+  return (
+    <div className="marketLinks">
+      <a href="#alerts">
+        设置低价提醒 <ArrowUpRight size={14} />
+      </a>
+      <a href="#merchant">
+        申请商家入驻 <ArrowUpRight size={14} />
+      </a>
+    </div>
+  );
+}
+
 /** 只在当前页面保存筛选条件。订阅和退订成功后重新读取服务端状态，不推测操作是否落库。 */
 function CustomerMarket({
   data,
@@ -119,6 +133,7 @@ function CustomerMarket({
           商家上架后，可以在这里订阅并比较同一模型的报价。现有标准价密钥仍可按原方式使用。
         </p>
         <Button href="#models">查看平台标准价</Button>
+        <MarketLinks />
       </section>
     );
   return (
@@ -145,6 +160,7 @@ function CustomerMarket({
                 管理已有密钥 <ArrowUpRight size={14} />
               </a>
             </p>
+            <MarketLinks />
           </div>
           <div className="merchantSearch">
             <Input
