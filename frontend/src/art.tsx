@@ -64,7 +64,7 @@ export function StackArt() {
       </defs>
       <g mask="url(#mask)">
         <rect width="580" height="460" fill="url(#dots)" />
-        <g stroke="#9381e6" strokeWidth="1.5" fill="none">
+        <g className="traces" stroke="#9381e6" strokeWidth="1.5" fill="none">
           <path
             d="M-10 70L580 390M-10 390L580 70M0 230L310 62 490 160 580 110M0 330L210 445 580 245M60 36L272 151 562 0"
             opacity=".4"
@@ -89,7 +89,7 @@ export function StackArt() {
         opacity=".28"
         filter="url(#blur)"
       />
-      <use href="#layer" y="55" />
+      <use className="middlePlate" href="#layer" y="55" />
       <use
         href="#plate"
         y="36"
@@ -97,19 +97,21 @@ export function StackArt() {
         opacity=".55"
         filter="url(#blur)"
       />
-      <use href="#edge" fill="url(#deep)" />
-      <use href="#plate" fill="url(#top)" stroke="#ac9aff" strokeWidth="2" />
-      <path
-        d="M153 196l32 17m10 5 5 3"
-        stroke="#b4ffda"
-        strokeWidth="4"
-        strokeLinecap="round"
-      />
-      <path
-        transform="matrix(2.9 -1.58 2.9 1.58 174 166)"
-        fill="white"
-        d="M6 15l5-6h22l-5 6h-8L11 27H5l9-12zm28 10-5 6H14l5-6h3l7-9h6l-7 9z"
-      />
+      <g className="topPlate">
+        <use href="#edge" fill="url(#deep)" />
+        <use href="#plate" fill="url(#top)" stroke="#ac9aff" strokeWidth="2" />
+        <path
+          d="M153 196l32 17m10 5 5 3"
+          stroke="#b4ffda"
+          strokeWidth="4"
+          strokeLinecap="round"
+        />
+        <path
+          transform="matrix(2.9 -1.58 2.9 1.58 174 166)"
+          fill="white"
+          d="M6 15l5-6h22l-5 6h-8L11 27H5l9-12zm28 10-5 6H14l5-6h3l7-9h6l-7 9z"
+        />
+      </g>
       {[
         [90, 214],
         [511, 246],
@@ -119,7 +121,14 @@ export function StackArt() {
         [390, 311],
       ].map(([x, y]) => (
         <g key={x + "-" + y}>
-          <circle cx={x} cy={y} r="9" fill="#9679ff" opacity=".18" />
+          <circle
+            className="nodeHalo"
+            cx={x}
+            cy={y}
+            r="9"
+            fill="#9679ff"
+            opacity=".18"
+          />
           <circle
             cx={x}
             cy={y}

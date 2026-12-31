@@ -1,3 +1,26 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>TransferStation</title><meta name="theme-color" content="#6147e9"><link rel="icon" href="/mark.svg"></head>
-<body style="margin:0"><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <!-- 跨文档动画由浏览器在首帧前决定。关闭整页截图，只允许样式表中具名的公开导航指示块参与。 -->
+    <style>
+      :root {
+        view-transition-name: none;
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        @view-transition {
+          navigation: auto;
+        }
+      }
+    </style>
+    <script src="/theme-init.js"></script>
+    <title>TransferStation</title>
+    <meta name="theme-color" content="#6147e9" />
+    <link rel="icon" href="/mark.svg" />
+  </head>
+  <body style="margin: 0">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

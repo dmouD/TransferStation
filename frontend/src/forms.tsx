@@ -90,6 +90,8 @@ export function Editor({
   return (
     <Modal
       open
+      className="editorDialog"
+      transitionName=""
       title={action.title}
       footer={null}
       onCancel={close}

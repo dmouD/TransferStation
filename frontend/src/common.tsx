@@ -3,15 +3,7 @@ import { useState, type ReactNode } from "react";
 import { App, Button, Input, Modal } from "antd";
 import { Check, Copy, Moon, Sun } from "lucide-react";
 
-/** 品牌链接始终返回公开首页。 */
-export function Brand({ site }: { site: string }) {
-  return (
-    <a className="brand" href="#home">
-      <img width="35" height="35" alt="" src="/mark.svg" />
-      {site}
-    </a>
-  );
-}
+export { Brand } from "./brand";
 /** 切换主题不影响请求或表单输入。 */
 export function ThemeButton({
   dark,
@@ -54,6 +46,8 @@ export function CopyButton({ text }: { text: string }) {
 export function Secret({ value, clear }: { value: string; clear: () => void }) {
   return (
     <Modal
+      className="editorDialog"
+      transitionName=""
       open={!!value}
       onCancel={clear}
       title="请立即保存"

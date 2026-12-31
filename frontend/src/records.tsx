@@ -1,5 +1,5 @@
 /** 客户与管理视图共用分页组件。每次切换视图清除旧结果，服务端负责租户隔离和管理鉴权。 */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { App, Button, Input, Spin } from "antd";
 import { ChevronLeft, ChevronRight, Plus, RefreshCw } from "lucide-react";
 import { api, decimal, money, type Page, type Row } from "./api";
@@ -354,33 +354,41 @@ export function Records({
 }) {
   const [page, setPage] = useState(1),
     [query, setQuery] = useState(""),
-    [data, setData] = useState<Page>(),
+    [result, setResult] = useState<{ path: string; data?: Page }>(),
     [tick, setTick] = useState(0),
-    [busy, setBusy] = useState(true);
+    [loading, setLoading] = useState(true);
   const { message, modal } = App.useApp();
+  const results = useRef<HTMLDivElement>(null);
+
+  /** 翻页与搜索在发起查询前记下可见高度。仅在等待期间用于占位，避免分页按钮随旧表格消失而跳动。 */
+  function changePage(nextPage: number, search = query) {
+    const box = results.current;
+    if (box) box.style.setProperty("--records-height", box.offsetHeight + "px");
+    setPage(nextPage);
+    setQuery(search);
+  }
+  // 换页或搜索立即移除旧结果。同一查询刷新时保留表格尺寸，暂停行操作，
+  // 避免加载指示延迟出现的间隙仍能提交旧行的额度、退款等操作。
+  const path = `${admin ? "admin/" : ""}data/${table}?page=${page}&q=${encodeURIComponent(query)}`;
+  const data = result?.path === path ? result.data : undefined;
+  const busy = loading || result?.path !== path;
   useEffect(() => {
     const controller = new AbortController();
-    setBusy(true);
-    api<Page>(
-      (admin ? "admin/" : "") +
-        "data/" +
-        table +
-        "?page=" +
-        page +
-        "&q=" +
-        encodeURIComponent(query),
-      undefined,
-      controller.signal,
-    )
-      .then(setData)
+    setLoading(true);
+    api<Page>(path, undefined, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setResult({ path, data });
+      })
       .catch((e) => {
-        if (!controller.signal.aborted) message.error(e.message);
+        if (controller.signal.aborted) return;
+        setResult({ path });
+        message.error(e.message);
       })
       .finally(() => {
-        if (!controller.signal.aborted) setBusy(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [page, query, table, admin, revision, tick, message]);
+  }, [path, revision, tick, message]);
   const rows = data?.items || [],
     cols = Object.keys(rows[0] || {}),
     hasActions = rows.some((r) => actions(table, admin, r).length);
@@ -404,10 +412,7 @@ export function Records({
           <Input.Search
             allowClear
             placeholder="搜索当前记录"
-            onSearch={(s) => {
-              setQuery(s);
-              setPage(1);
-            }}
+            onSearch={(s) => changePage(1, s)}
           />
         )}
         <Button
@@ -428,79 +433,88 @@ export function Records({
           </Button>
         ))}
       </div>
-      <Spin spinning={busy}>
-        {!rows.length ? (
-          <div className="empty">{busy ? "查询中…" : "暂无记录"}</div>
-        ) : single ? (
-          <>
-            <dl>
-              {cols
-                .filter((c) => c !== "id" || table === "channel")
-                .map((c) => (
-                  <div key={c}>
-                    <dt>{labels[c]}</dt>
-                    <dd>{String(rows[0][c] || "—")}</dd>
-                  </div>
-                ))}
-            </dl>
-            {actions(table, admin, rows[0]).map((a) => (
-              <Button key={a.title} type="primary" onClick={() => edit(a)}>
-                {a.title}
-              </Button>
-            ))}
-          </>
-        ) : (
-          <div className="tableWrap">
-            <table>
-              <thead>
-                <tr>
-                  {cols.map((c) => (
-                    <th key={c}>{labels[c] || c}</th>
+      <Spin spinning={busy} delay={110} aria-busy={busy}>
+        <div
+          className="recordResults"
+          ref={results}
+          aria-busy={busy}
+          inert={busy && !!data}
+        >
+          {!rows.length ? (
+            <div className="empty" role="status">
+              {busy ? "查询中…" : data ? "暂无记录" : "查询失败，请刷新数据"}
+            </div>
+          ) : single ? (
+            <>
+              <dl>
+                {cols
+                  .filter((c) => c !== "id" || table === "channel")
+                  .map((c) => (
+                    <div key={c}>
+                      <dt>{labels[c]}</dt>
+                      <dd>{String(rows[0][c] || "—")}</dd>
+                    </div>
                   ))}
-                  {hasActions && <th className="sticky">操作</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r, i) => (
-                  <tr key={i}>
+              </dl>
+              {actions(table, admin, rows[0]).map((a) => (
+                <Button key={a.title} type="primary" onClick={() => edit(a)}>
+                  {a.title}
+                </Button>
+              ))}
+            </>
+          ) : (
+            <div className="tableWrap">
+              <table>
+                <thead>
+                  <tr>
                     {cols.map((c) => (
-                      <td key={c}>{cell(c, r[c], table)}</td>
+                      <th key={c}>{labels[c] || c}</th>
                     ))}
-                    {hasActions && (
-                      <td className="sticky">
-                        {actions(table, admin, r).map((a) => (
-                          <Button
-                            key={a.title}
-                            type="link"
-                            size="small"
-                            danger={a.danger}
-                            onClick={() => edit(a)}
-                          >
-                            {a.title}
-                          </Button>
-                        ))}
-                      </td>
-                    )}
+                    {hasActions && <th className="sticky">操作</th>}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+                </thead>
+                <tbody>
+                  {rows.map((r, i) => (
+                    <tr key={i}>
+                      {cols.map((c) => (
+                        <td key={c}>{cell(c, r[c], table)}</td>
+                      ))}
+                      {hasActions && (
+                        <td className="sticky">
+                          {actions(table, admin, r).map((a) => (
+                            <Button
+                              key={a.title}
+                              type="link"
+                              size="small"
+                              danger={a.danger}
+                              onClick={() => edit(a)}
+                            >
+                              {a.title}
+                            </Button>
+                          ))}
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </Spin>
       {!single && (
         <div className="pager">
           <Button
             aria-label="上一页"
-            disabled={page <= 1}
-            onClick={() => setPage(page - 1)}
+            disabled={busy || page <= 1}
+            onClick={() => changePage(page - 1)}
             icon={<ChevronLeft size={15} />}
           />
           第 {page} 页
           <Button
             aria-label="下一页"
-            disabled={!data?.more}
-            onClick={() => setPage(page + 1)}
+            disabled={busy || !data?.more}
+            onClick={() => changePage(page + 1)}
             icon={<ChevronRight size={15} />}
           />
         </div>

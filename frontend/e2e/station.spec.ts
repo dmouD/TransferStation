@@ -14,7 +14,18 @@ async function login(
   const modal = page.getByRole("dialog");
   await modal.locator("#email").fill(email);
   await modal.locator("#password").fill(password);
-  if (otp) await modal.locator("#code").fill(otp);
+  await expect(modal.locator("#code")).toHaveCount(0);
+  if (otp) {
+    // 管理员漏填时必须被拒绝，页面提示补充动态码。折叠后再次展开仍可正常登录。
+    await modal.locator("button[type=submit]").click();
+    const toggle = modal.getByRole("button", { name: "管理员登录" });
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await toggle.click();
+    await expect(modal.locator("#code")).toHaveCount(0);
+    await toggle.click();
+    await expect(modal.getByText(/每 30 秒更新/)).toBeVisible();
+    await modal.locator("#code").fill(otp);
+  }
   await modal.locator("button[type=submit]").click();
   await expect(page.getByRole("heading", { name: "控制台" })).toBeVisible();
 }
@@ -99,6 +110,12 @@ test("人工发码、邮箱注册、充值、流式调用与账单查询", async
 
   const page = await browser.newPage();
   page.on("pageerror", (e) => errors.push(e.message));
+  // 公开目录应立即反映刚发布的单价和模型，无须重新构建页面。
+  await page.goto("/prices/");
+  await expect(page.locator("tbody")).toContainText("ts-demo");
+  await expect(page.locator("tbody")).toContainText("¥0.25");
+  await page.goto("/guide/codex/");
+  await expect(page.locator("pre")).toContainText('model = "ts-demo"');
   await page.goto("/#register");
   const dialog = page.getByRole("dialog");
   await dialog.locator("#email").fill(email);
