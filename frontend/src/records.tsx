@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, Plus, RefreshCw } from "lucide-react";
 import { api, decimal, money, type Page, type Row } from "./api";
 import { CSVImport, reconciliation } from "./reconcile";
 import { CopyButton } from "./common";
+import { readRouting, reasonText, strategyText } from "./routing";
 import {
   createKey,
   issue,
@@ -22,6 +23,15 @@ const labels: Record<string, string> = {
   prefix: "密钥前缀",
   allowed_models: "模型权限",
   market: "自动比价",
+  routing: "商家规则",
+  routing_revision: "规则版本",
+  route_id: "线路编号",
+  route_generation: "凭据代次",
+  route_revision: "线路版本",
+  route_strategy: "路由策略",
+  route_reason: "选择原因",
+  route_switched: "预检切换",
+  route_ok: "上游完成",
   provider: "商家",
   offered: "报价在售",
   quota: "消费上限",
@@ -81,7 +91,7 @@ const labels: Record<string, string> = {
   day: "账期",
   actual: "实付成本",
   tokens: "结算 Token",
-  router_tokens: "RouterAPI Token",
+  router_tokens: "上游 Token",
   margin: "毛利",
   note: "备注",
 };
@@ -116,6 +126,9 @@ const moneyColumns = [
 
 /** 表格中的预测成本、未知用量与真实零值分开显示，时间统一按上海时区展示。 */
 function cell(key: string, value: Row[string], table: string) {
+  if (key === "route_strategy") return strategyText(value);
+  if (key === "route_reason") return reasonText(value);
+  if (key === "routing") return strategyText(readRouting(value).strategy);
   if (key === "provider" && !value) return "平台标准价";
   if (key === "offered" && table === "prices") return "—";
   if (value == null || value === "") return "—";
@@ -124,8 +137,10 @@ function cell(key: string, value: Row[string], table: string) {
       <span className="scopeList" title={value.join("、")}>
         {value.join("、")}
       </span>
-    ) : (
+    ) : key === "allowed_models" ? (
       "全部开放模型"
+    ) : (
+      "—"
     );
   if (typeof value === "boolean")
     return (
@@ -168,7 +183,7 @@ function cell(key: string, value: Row[string], table: string) {
   return value;
 }
 
-/** 列表级操作入口。按天核账的 Token 从 RouterAPI 导出汇总，供应商实际成本单独填写。 */
+/** 列表级操作入口。按天核账的 Token 由上游导出汇总，供应商实际成本单独填写。 */
 function tools(table: string, admin: boolean): Action[] {
   if (!admin) return table === "keys" ? [createKey] : [];
   switch (table) {
@@ -216,6 +231,7 @@ function actions(table: string, admin: boolean, r: Row): Action[] {
               path: "account/key-models",
               description: String(r.name),
               modelScope: r.allowed_models,
+              routing: readRouting(r.routing),
               initial: r,
               extra,
               fields: [],
@@ -381,18 +397,60 @@ const requestColumns = [
   "id",
   "status",
 ];
+// 运营日志与待核账单只展示已知的编号、状态和计量列。即使管理 API 扩展字段，
+// 也不能自动把未知的线路配置、地址或凭据渲染为表格列。
+const adminRequestColumns = [
+  "created",
+  "model",
+  "provider",
+  "route_id",
+  "route_strategy",
+  "route_reason",
+  "route_switched",
+  "route_ok",
+  "status",
+  "state",
+  "elapsed",
+  "id",
+  "uid",
+  "key_id",
+  "upstream_id",
+  "endpoint",
+  "route_generation",
+  "route_revision",
+  "price_id",
+  "multiplier",
+  "input",
+  "cached",
+  "output",
+  "frozen",
+  "fee",
+  "cost",
+];
 
 /** 仅合并客户密钥的显示字段，编辑和停用始终传递原始行的 ID 和整数微元。 */
 function keyCell(column: string, row: Row) {
   const value = cell(column, row[column], "keys");
   switch (column) {
-    case "allowed_models":
+    case "allowed_models": {
+      const routing = readRouting(row.routing);
       return (
         <div className="keySummary">
           <span>{value}</span>
-          <small>{row.market ? "跨商家自动比价" : "平台标准价"}</small>
+          <small>
+            {row.market ? strategyText(routing.strategy) : "平台标准价"}
+            {row.market && routing.providers.length === 1
+              ? " · 固定 " + routing.providers[0]
+              : row.market && routing.providers.length > 1
+                ? " · 限定 " + routing.providers.length + " 家"
+                : ""}
+            {row.market && routing.rules.length > 0
+              ? " · " + routing.rules.length + " 条规则"
+              : ""}
+          </small>
         </div>
       );
+    }
     case "name":
       return (
         <div className="keySummary">
@@ -492,7 +550,9 @@ export function Records({
       ? keyColumns
       : customerRequests
         ? requestColumns
-        : Object.keys(rows[0] || {}),
+        : admin && (table === "requests" || table === "review")
+          ? adminRequestColumns.filter((column) => rows[0] && column in rows[0])
+          : Object.keys(rows[0] || {}),
     hasActions = rows.some((r) => actions(table, admin, r).length);
   /** 展示服务端已保存的价格快照。冻结金额是发起请求时的预留，
    * 待核或中断请求不应按零消费解释，也不能用当前目录重新估价。 */
@@ -501,6 +561,11 @@ export function Records({
     const lines = [
       ["模型", row.model],
       ["商家", row.provider || "平台标准价"],
+      ["路由策略", strategyText(row.route_strategy)],
+      ["选择原因", reasonText(row.route_reason)],
+      ...(row.route_strategy && typeof row.route_switched === "boolean"
+        ? [["预检切换", row.route_switched ? "是" : "否"]]
+        : []),
       ["未缓存输入单价", money(row.price_input)],
       ["缓存输入单价", money(row.price_cached)],
       ["输出单价", money(row.price_output)],
@@ -647,6 +712,9 @@ export function Records({
                             r.price_id != null ? (
                             <div className="quoteLink">
                               <span>{r.provider || "平台标准价"}</span>
+                              {r.route_strategy && (
+                                <small>{strategyText(r.route_strategy)}</small>
+                              )}
                               <Button
                                 size="small"
                                 type="link"

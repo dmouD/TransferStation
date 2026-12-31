@@ -24,6 +24,10 @@ import (
 )
 
 type identity struct {
+	policy                                   routingPolicy
+	revision                                 int
+	bound                                    *routeBinding
+	seed                                     string
 	market                                   bool // 只有客户显式开启的密钥才使用订阅商家的报价。
 	uid, key, rpm, limit, capacity, keyLimit int
 	multiplier                               int64
@@ -37,7 +41,7 @@ func (s *Server) identify(c *gin.Context) (identity, error) {
 	if !ok || !strings.EqualFold(scheme, "Bearer") || !strings.HasPrefix(v, "sk-ts-") {
 		return k, fail(401, "需要客户 API 密钥")
 	}
-	err := s.db.QueryRow(c, "SELECT u.id,k.id,u.rpm,u.concurrency,s.capacity,s.key_concurrency,g.multiplier,k.allowed_models,k.market FROM api_keys k JOIN users u ON u.id=k.uid JOIN pricing_groups g ON g.id=k.group_id CROSS JOIN settings s WHERE k.digest=$1 AND k.active AND NOT k.deleted AND NOT u.banned", s.digest("key", v)).Scan(&k.uid, &k.key, &k.rpm, &k.limit, &k.capacity, &k.keyLimit, &k.multiplier, &k.models, &k.market)
+	err := s.db.QueryRow(c, "SELECT u.id,k.id,u.rpm,u.concurrency,s.capacity,s.key_concurrency,g.multiplier,k.allowed_models,k.market,k.routing,k.routing_revision FROM api_keys k JOIN users u ON u.id=k.uid JOIN pricing_groups g ON g.id=k.group_id CROSS JOIN settings s WHERE k.digest=$1 AND k.active AND NOT k.deleted AND NOT u.banned", s.digest("key", v)).Scan(&k.uid, &k.key, &k.rpm, &k.limit, &k.capacity, &k.keyLimit, &k.multiplier, &k.models, &k.market, &k.policy, &k.revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return k, fail(401, "密钥无效或已停用")
 	}
@@ -79,27 +83,25 @@ func (s *Server) acquire(ctx context.Context, k identity, id string) (func(), er
 	}, nil
 }
 
-// upstream 不复用外部请求头。RouterAPI 使用工作空间域名核对 Host，不能携带客户站点的 Origin。
-func (s *Server) upstream(ctx context.Context, path string, b []byte, session, provider string) (*http.Response, error) {
-	key := s.key
-	if provider != "" {
-		key = s.providerKeys[provider]
-		if key == "" {
-			return nil, fail(409, "商家尚未配置")
-		}
+// upstream 只向已选中的服务端授权源发送一次请求。独立线路不使用 RouterAPI 的虚拟 Host，
+// 来源、外部 Cookie、客户密钥和任何选路头一律不透传。关闭请求体重建，禁止隐式重放 POST。
+func (s *Server) upstream(ctx context.Context, path string, b []byte, session string, r upstreamRoute) (*http.Response, error) {
+	if r.Key == "" || r.Origin == "" || r.ID != "" && !s.routes.allowed[r.Origin] {
+		return nil, fail(503, "上游尚未配置")
 	}
 	method := "GET"
 	if b != nil {
 		method = "POST"
 	}
-	req, err := http.NewRequestWithContext(ctx, method, s.router+path, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, method, r.Origin+path, bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}
-	if s.host != "" {
-		req.Host = s.host
+	req.GetBody = nil
+	if r.ID == "" && r.Host != "" {
+		req.Host = r.Host
 	}
-	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Authorization", "Bearer "+r.Key)
 	req.Header.Set("Content-Type", "application/json")
 	if session != "" {
 		req.Header.Set("Session-Id", session)
@@ -107,11 +109,11 @@ func (s *Server) upstream(ctx context.Context, path string, b []byte, session, p
 	return s.http.Do(req)
 }
 
-// catalog 使用实际上游通过质检的模型集合，展示前还要与本地启用且已定价的型号求交集。
-func (s *Server) catalog(ctx context.Context, provider string) ([]string, error) {
+// routeCatalog 仅取该线路真实上游 ID。客户模型目录须另行应用映射与本地销售权限。
+func (s *Server) routeCatalog(ctx context.Context, r upstreamRoute) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	res, err := s.upstream(ctx, "/v1/models", nil, "", provider)
+	res, err := s.upstream(ctx, "/v1/models", nil, "", r)
 	if err != nil {
 		return nil, fail(502, "上游连接失败")
 	}
@@ -124,7 +126,7 @@ func (s *Server) catalog(ctx context.Context, provider string) ([]string, error)
 	ids := []string{}
 	for _, x := range data.Data {
 		// 缺少 ID 的异常目录不能作为“型号不存在”的证据，否则会误选下一家更贵的报价。
-		if strings.TrimSpace(x.ID) == "" || x.ID != strings.TrimSpace(x.ID) {
+		if strings.TrimSpace(x.ID) == "" || x.ID != strings.TrimSpace(x.ID) || strings.Contains(x.ID, r.Key) {
 			return nil, fail(502, "上游目录包含无效模型编号")
 		}
 		ids = append(ids, x.ID)
@@ -207,7 +209,7 @@ func (s *Server) prepare(c *gin.Context, k identity, b map[string]json.RawMessag
 	if compact && !p.Compact {
 		return "", 0, fail(400, "当前模型未开放 Compact")
 	}
-	if b["provider"] != nil || b["channel"] != nil || b["router"] != nil || b["conversation"] != nil || b["prompt"] != nil || b["background"] != nil && string(b["background"]) != "false" || b["service_tier"] != nil && str(b["service_tier"]) != "default" && str(b["service_tier"]) != "auto" {
+	if b["route"] != nil || b["upstream"] != nil || b["routing"] != nil || b["provider"] != nil || b["channel"] != nil || b["router"] != nil || b["conversation"] != nil || b["prompt"] != nil || b["background"] != nil && string(b["background"]) != "false" || b["service_tier"] != nil && str(b["service_tier"]) != "default" && str(b["service_tier"]) != "auto" {
 		return "", 0, bad
 	}
 	if stream := string(b["stream"]); stream != "" && stream != "false" && (compact || stream != "true") {
@@ -230,11 +232,12 @@ func (s *Server) prepare(c *gin.Context, k identity, b map[string]json.RawMessag
 			}
 		}
 	}
-	var previous string
+	model := str(b["model"])
 	if raw := b["previous_response_id"]; raw != nil && string(raw) != "null" {
 		// 绑定检查发生在任何商家目录查询前。切换计费模式不得把原响应编号交给别的商家。
-		err := s.db.QueryRow(c, `SELECT coalesce(provider,'') FROM response_bindings WHERE digest=$1 AND uid=$2 AND model=$3
- AND (provider IS NOT NULL)=$4 AND created>now()-interval '30 days'`, s.digest("response", str(raw)), k.uid, str(b["model"]), k.market).Scan(&previous)
+		k.bound = &routeBinding{digest: s.digest("response", str(raw))}
+		err := s.db.QueryRow(c, `SELECT coalesce(provider,''),coalesce(route_id,''),route_generation FROM response_bindings WHERE digest=$1 AND uid=$2 AND model=$3
+ AND (provider IS NOT NULL)=$4 AND created>now()-interval '30 days'`, k.bound.digest, k.uid, model, k.market).Scan(&k.bound.provider, &k.bound.id, &k.bound.generation)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", 0, fail(409, "前序响应不可用，请开启新对话")
 		}
@@ -243,41 +246,72 @@ func (s *Server) prepare(c *gin.Context, k identity, b map[string]json.RawMessag
 		}
 	}
 	out := p.OutputLimit
+	// Compact 按模型固定上限预扣，不能把另一个上限透传给行为不同的兼容上游。
+	if compact && b["max_output_tokens"] != nil {
+		return "", 0, fail(400, "Compact 不接受 max_output_tokens")
+	}
 	if !compact {
 		if raw := b["max_output_tokens"]; raw != nil && (json.Unmarshal(raw, &out) != nil || out <= 0 || out > p.OutputLimit) {
 			return "", 0, fail(400, "超出最大输出限制")
 		}
 		b["max_output_tokens"] = json.RawMessage(strconv.Itoa(out))
 	}
+	// 会话只提供确定性的同级权重抽样，不得绕过商家、健康、型号及续聊检查。
+	hint := ""
+	for _, name := range []string{"session-id", "session_id", "x-session-id", "thread-id", "thread_id"} {
+		if hint = c.GetHeader(name); hint != "" {
+			break
+		}
+	}
+	cacheHint := ""
+	if raw := b["prompt_cache_key"]; raw != nil && string(raw) != "null" {
+		cacheHint = str(raw)
+		if cacheHint == "" {
+			return "", 0, bad
+		}
+		if hint == "" {
+			hint = cacheHint
+		}
+	}
 	ns := fmt.Sprintf("customer:%d", k.uid)
+	k.seed = token(16)
+	if hint != "" {
+		k.seed = s.digest(ns+":dispatch:"+model, hint)
+	}
 	if k.market {
-		selected, err := s.bestOffer(c.Request.Context(), k, str(b["model"]), previous, out, compact)
+		previous := ""
+		if k.bound != nil {
+			previous = k.bound.provider
+		}
+		selected, err := s.bestOffer(c.Request.Context(), k, model, previous, out, compact)
 		if err != nil {
 			return "", 0, err
 		}
 		*p = selected
-		// 在租户隔离基础上按商家再次分隔缓存和会话提示，实际会话调度仍由 RouterAPI 执行。
-		ns += ":provider:" + selected.Provider
+		ns += ":provider:" + p.Provider
+	} else {
+		d, err := s.standardRoute(c.Request.Context(), model, compact, k.bound, k.seed)
+		if err != nil {
+			return "", 0, err
+		}
+		p.decision = d
+	}
+	if k.bound != nil {
+		p.decision.previousDigest = k.bound.digest
+	}
+	route := p.decision.route
+	if route.ID != "" {
+		ns += fmt.Sprintf(":route:%s:%d", route.ID, route.Generation)
+		b["model"], _ = json.Marshal(route.target(model))
 	}
 	session := ""
-	for _, name := range []string{"session-id", "session_id", "x-session-id", "thread-id", "thread_id"} {
-		if x := c.GetHeader(name); x != "" {
-			session = s.digest(ns, x)
-			break
+	if hint != "" {
+		session = s.digest(ns, hint)
+		if cacheHint != "" {
+			b["prompt_cache_key"], _ = json.Marshal(s.digest(ns, cacheHint))
+		} else if !compact {
+			b["prompt_cache_key"], _ = json.Marshal(session)
 		}
-	}
-	if raw := b["prompt_cache_key"]; raw != nil && string(raw) != "null" {
-		if str(raw) == "" {
-			return "", 0, bad
-		}
-		mapped := s.digest(ns, str(raw))
-		b["prompt_cache_key"], _ = json.Marshal(mapped)
-		if session == "" {
-			session = mapped
-		}
-	}
-	if session != "" && !compact && str(b["prompt_cache_key"]) == "" {
-		b["prompt_cache_key"], _ = json.Marshal(session)
 	}
 	if !compact {
 		b["safety_identifier"], _ = json.Marshal(s.digest("safety", ns))
@@ -296,27 +330,20 @@ func (s *Server) gateway(c *gin.Context) error {
 	}
 	ctx := c.Request.Context()
 	if c.Request.Method == "GET" {
+		rows, partial, err := s.authorizedModels(ctx, k)
+		if err != nil {
+			return err
+		}
+		mode := "standard"
+		strategy := "standard"
 		if k.market {
-			rows, e := s.marketModels(ctx, k)
-			if e != nil {
-				return e
-			}
-			c.Header("X-Station-Pricing", "market")
-			c.JSON(200, gin.H{"object": "list", "data": rows})
-			return nil
+			mode = "market"
+			strategy = k.policy.strategy()
 		}
-		c.Header("X-Station-Pricing", "standard")
-		ids, e := s.catalog(ctx, "")
-		if e != nil {
-			return e
-		}
-		rows, e := s.rows(ctx, `SELECT DISTINCT m.model AS id,'model' AS object,'station' AS owned_by
- FROM models m JOIN channel_models cm USING(model) JOIN channels ch ON ch.id=cm.channel
- JOIN api_keys k ON k.id=$2 AND k.active AND NOT k.deleted AND NOT k.market
- WHERE m.active AND ch.active AND m.model=ANY($1) AND EXISTS(SELECT FROM model_prices p WHERE p.model=m.model AND p.provider IS NULL)
- AND (cardinality(k.allowed_models)=0 OR m.model=ANY(k.allowed_models)) ORDER BY id`, ids, k.key)
-		if e != nil {
-			return e
+		c.Header("X-Station-Pricing", mode)
+		c.Header("X-Station-Strategy", strategy)
+		if partial {
+			c.Header("X-Station-Catalog", "partial")
 		}
 		c.JSON(200, gin.H{"object": "list", "data": rows})
 		return nil
@@ -369,8 +396,14 @@ func (s *Server) gateway(c *gin.Context) error {
 		c.Header("X-Station-Provider", p.Provider)
 	}
 	c.Header("X-Station-Price-Id", strconv.Itoa(p.ID))
+	c.Header("X-Station-Strategy", p.decision.strategy)
+	c.Header("X-Station-Reason", p.decision.reason)
+	route := p.decision.route
 	start := time.Now()
 	result := outcome{status: 502}
+	if route.target(model) != model {
+		result.publicModel = model
+	}
 	defer func() {
 		result.elapsed = int(time.Since(start).Milliseconds())
 		if ctx.Err() != nil {
@@ -378,39 +411,60 @@ func (s *Server) gateway(c *gin.Context) error {
 		}
 		settle, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := s.finish(settle, id, result, 0); err != nil {
+		signal, err := s.finishWithSignal(settle, id, result, 0)
+		if err != nil {
 			log.Printf("结算待恢复 id=%s", id)
+		}
+		if signal != nil {
+			s.healthSignal(route, false, *signal)
 		}
 	}()
 	// 不对 POST 发起任何业务重试。网络错误无法证明供应商没有执行推理。
-	res, err := s.upstream(ctx, path, wire, session, p.Provider)
+	res, err := s.upstream(ctx, path, wire, session, route)
 	if err != nil {
 		return fail(502, "上游响应超时或中断")
 	}
 	defer res.Body.Close()
-	result.upstream = res.Header.Get("X-Routerapi-Request-Id")
+	// 直连只记录格式受限的诊断编号，不将响应头中的任意字符串写进账单。
+	diagnostic := res.Header.Get("X-Routerapi-Request-Id")
+	if route.ID != "" {
+		diagnostic = res.Header.Get("X-Request-Id")
+	}
+	if validName.MatchString(diagnostic) && !strings.Contains(diagnostic, route.Key) && !strings.Contains(diagnostic, "://") {
+		result.upstream = diagnostic
+	}
 	if res.StatusCode != 200 {
 		result.status = res.StatusCode
 		switch res.StatusCode {
 		case 400, 401, 403, 404, 413, 415, 429:
 			result.reject = true
 		case 409:
-			result.reject = res.Header.Get("X-Should-Retry") != "false"
+			// 只有旧 RouterAPI 契约能确认此类冲突没有计费，独立上游的 409 默认待核。
+			result.reject = route.ID == "" && res.Header.Get("X-Should-Retry") != "false"
 		}
 		if result.reject && res.StatusCode != 401 && res.StatusCode != 403 {
-			if v := res.Header.Get("Retry-After"); v != "" {
-				c.Header("Retry-After", v)
+			if v := res.Header.Get("Retry-After"); v != "" && !strings.Contains(v, route.Key) {
+				if seconds, err := strconv.ParseUint(v, 10, 32); err == nil {
+					c.Header("Retry-After", strconv.FormatUint(seconds, 10))
+				} else if date, err := http.ParseTime(v); err == nil {
+					c.Header("Retry-After", date.UTC().Format(http.TimeFormat))
+				}
 			}
 			return fail(res.StatusCode, "请求被拒绝，请检查参数、会话或限速")
 		}
 		return fail(502, "上游暂时不可用")
 	}
 	if string(body["stream"]) == "true" {
-		return stream(c, res, &result)
+		return stream(c, res, &result, route.Key)
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, (64<<20)+1))
-	if err != nil || len(b) > 64<<20 || !inspect(b, &result, false) {
+	// 部分兼容上游会把请求头误放进成功响应的诊断对象。发现当前授权原文时，整条响应
+	// 不交付、不采纳其中的用量和续聊编号，保留待核记录，由运营凭本站请求号排查。
+	if err != nil || len(b) > 64<<20 || bytes.Contains(b, []byte(route.Key)) || !inspect(b, &result, false) {
 		return fail(502, "上游响应无效")
+	}
+	if result.publicModel != "" {
+		b = publicResponse(b, result.publicModel, false)
 	}
 	c.Data(200, "application/json", b)
 	return nil

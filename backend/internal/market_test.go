@@ -291,6 +291,11 @@ func TestMerchantPricing(t *testing.T) {
 	stale(403)
 	must(scope, "alice", `{"id":1,"models":["demo"],"market":true}`, 200)
 	must(scope, "alice", `{"id":1,"models":["demo"]}`, 200)
+	// 切换两次模式后须重新读取密钥版本，不能凭外观相同的旧权限预扣。
+	stale(403)
+	if err := s.db.QueryRow(ctx, "SELECT routing_revision FROM api_keys WHERE id=1").Scan(&k.revision); err != nil {
+		t.Fatal(err)
+	}
 	must(offer, "op", strings.Replace(cheapInput, `"active":true`, `"active":false`, 1), 200)
 	stale(409)
 	winner(responses, short, "south")

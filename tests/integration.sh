@@ -39,9 +39,15 @@ case "${1:-go}" in
     export PORT="$TS_API_PORT" PUBLIC_ORIGIN="http://127.0.0.1:$TS_WEB_PORT" LOCAL_MAIL=1
     export DATABASE_URL="$TS_TEST_PG" REDIS_URL="$redis/3" APP_SECRET="$(openssl rand -hex 32)"
     export ADMIN_EMAIL=admin@example.test ADMIN_PASSWORD="$(openssl rand -hex 16)" ADMIN_TOTP_SECRET="$(openssl rand 20 | base32)"
-    # 商家测试只使用本地模拟工作空间，禁止继承部署配置。
-    export ROUTER_PROVIDER_KEYS='{"north":"rp-mock-north","south":"rp-mock-south"}'
-    export ROUTER_HOST="" ROUTER_KEY=rp-mock ROUTER_URL="http://127.0.0.1:$TS_MOCK_PORT" ALERT_EMAIL=""
+    # 隔离的允许清单只有回环替身。浏览器用例从没有 RouterAPI 的空库开始，在后台建立独立上游。
+    export UPSTREAM_MASTER_KEY="$(openssl rand -hex 32)"
+    export UPSTREAM_ALLOWED_ORIGINS="[\"http://127.0.0.1:$TS_MOCK_PORT\"]"
+    export ROUTER_HOST="" ROUTER_KEY="" ROUTER_URL="" ROUTER_PROVIDER_KEYS="" ALERT_EMAIL=""
+    if [[ "$1" == demo ]]; then
+        # 演示先提供兼容池，允许使用模拟授权在后台体验直连线路接管。
+        export ROUTER_PROVIDER_KEYS='{"north":"rp-mock-north","south":"rp-mock-south"}'
+        export ROUTER_KEY=rp-mock ROUTER_URL="http://127.0.0.1:$TS_MOCK_PORT"
+    fi
     (cd backend && go build -o "$tmp/station" ./cmd)
     "$tmp/station" admin
     "$tmp/station" & app=$!
@@ -85,7 +91,7 @@ SQL
         echo "按 Ctrl+C 停止演示并清理本轮数据。"
         wait -n "$app" "$mock" "$web"
     else
-        TS_BROWSER_TEST=1 npm test
+        TS_BROWSER_TEST=1 TS_DIRECT_TEST=1 npm test
     fi
     ;;
   *) echo "用法：tests/integration.sh [go|soak|browser|demo]" >&2; exit 2 ;;

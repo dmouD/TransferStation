@@ -4,6 +4,7 @@ import { Button, Switch } from "antd";
 import { ArrowUpRight, Square, Send, Terminal } from "lucide-react";
 import { money, estimate, type Row } from "./api";
 import { CopyButton } from "./common";
+import { reasonText, strategyText } from "./routing";
 import {
   availableModels,
   requestTrial,
@@ -33,6 +34,7 @@ export function Playground({
     [checking, setChecking] = useState(false);
   const [notice, setNotice] = useState("");
   const [market, setMarket] = useState(false);
+  const [strategy, setStrategy] = useState<string>();
   const options = allowed
     ? prices.filter((p) => allowed.has(String(p.model)))
     : prices;
@@ -75,10 +77,18 @@ export function Playground({
       if (current.current === controller) {
         setAllowed(data.ids);
         setMarket(data.market);
+        setStrategy(data.strategy);
+        if (data.partial) {
+          setNotice(
+            "部分上游目录暂时无法核对，仅列出已确认可用的模型。可稍后重新查询。",
+          );
+        }
       }
     } catch (e) {
       if (current.current !== controller) return;
       setAllowed(new Set());
+      setMarket(false);
+      setStrategy(undefined);
       setNotice(e instanceof TrialError ? e.message : "查询失败，请重新查询。");
     } finally {
       if (current.current === controller) {
@@ -183,6 +193,7 @@ export function Playground({
               onChange={() => {
                 setAllowed(undefined);
                 setMarket(false);
+                setStrategy(undefined);
                 setNotice("");
               }}
             />
@@ -245,7 +256,11 @@ export function Playground({
           <p className="note">
             {valid
               ? market
-                ? "自动比价密钥按本次输出上限比较已订阅商家的最高预留。取消仍可能计费。"
+                ? "自动比价密钥按本次输出上限计算预留，" +
+                  (strategy
+                    ? "使用" + strategyText(strategy) + "策略"
+                    : "按密钥规则选择商家") +
+                  "。取消仍可能计费。"
                 : "标准价最高预留 " +
                   money(
                     estimate(
@@ -289,6 +304,8 @@ export function Playground({
               setId("");
               setAnswer(undefined);
               setAllowed(undefined);
+              setMarket(false);
+              setStrategy(undefined);
               setNotice("");
               key.current!.value = "";
             }}
@@ -314,6 +331,11 @@ export function Playground({
         {answer?.provider && (
           <p>
             商家 {answer.provider} · 报价版本 #{answer.version}
+          </p>
+        )}
+        {answer && (answer.strategy || answer.reason) && (
+          <p>
+            {strategyText(answer.strategy)} · {reasonText(answer.reason)}
           </p>
         )}
         {usage && (

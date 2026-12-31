@@ -63,7 +63,8 @@
   font-size: 13px;
   color: var(--sub);
 }
-.comparison :is(input, select) {
+.comparisonControls :is(input, select),
+.comparison .marketTitle select {
   width: 100%;
   min-width: 0;
   height: 38px;
@@ -79,11 +80,11 @@
   width: auto;
   max-width: 100%;
 }
-.comparison input:disabled {
+.comparisonControls input:disabled {
   color: var(--sub);
   background: var(--panel);
 }
-.comparison input[aria-invalid="true"] {
+.comparisonControls input[aria-invalid="true"] {
   border-color: var(--warning);
 }
 .comparisonControls .compactOnly {
@@ -197,7 +198,8 @@
   color: var(--accent);
 }
 .merchantModelLinks button:focus-visible,
-.comparison :is(input, select):focus-visible {
+.comparisonControls :is(input, select):focus-visible,
+.comparison .marketTitle select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }

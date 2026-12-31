@@ -13,18 +13,28 @@ class MockRouter(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        # 主线目录返回临时故障。网关只能在发起推理前选择同一商家的备线。
+        if self.headers.get("Authorization") == "Bearer fixture-north-primary":
+            self.send_error(503)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        self.wfile.write(b'{"data":[{"id":"ts-demo"}]}')
+        self.wfile.write(b'{"data":[{"id":"ts-demo"},{"id":"internal/demo"}]}')
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        result = dict(id="resp_" + uuid.uuid4().hex, status="completed", model="ts-demo",
+        auth = self.headers.get("Authorization")
+        if auth == "Bearer fixture-north-primary" or (
+                auth == "Bearer fixture-north-backup" and body.get("model") != "internal/demo"):
+            self.send_error(400)
+            return
+        result = dict(id="resp_" + uuid.uuid4().hex, status="completed", model=body.get("model"),
                       output=[], usage=dict(input_tokens=100, output_tokens=10,
                                             input_tokens_details=dict(cached_tokens=80)))
         self.send_response(200)
         self.send_header("x-routerapi-request-id", uuid.uuid4().hex)
+        self.send_header("x-request-id", uuid.uuid4().hex)
         if body.get("stream"):
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()

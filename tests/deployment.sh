@@ -17,6 +17,7 @@ cleanup(){
 trap cleanup EXIT
 # 从空闲端口创建回环测试环境。禁用邮件外发，不加载生产 .env 中的任何变量。
 unset DATABASE_URL SMTP_HOST SMTP_USER SMTP_PASSWORD SMTP_FROM ALERT_EMAIL ROUTER_PROVIDER_KEYS ROUTER_KEY ROUTER_HOST ROUTER_URL PUBLIC_ORIGIN PG_PORT API_PORT REDIS_PORT APP_SECRET ADMIN_TOTP_SECRET POSTGRES_PASSWORD REDIS_PASSWORD LOCAL_MAIL
+unset UPSTREAM_MASTER_KEY UPSTREAM_ALLOWED_ORIGINS BACKUP_MODE ROUTER_MASTER_FILE ROUTER_ENV_FILE
 read -r pg redis api < <(python3 - <<'PY'
 import socket
 s=[socket.socket() for _ in range(3)]
@@ -32,8 +33,8 @@ POSTGRES_PASSWORD=$(openssl rand -hex 32)
 REDIS_PASSWORD=$(openssl rand -hex 32)
 APP_SECRET=$(openssl rand -hex 32)
 ADMIN_TOTP_SECRET=$(openssl rand 20 | base32)
-ROUTER_URL=http://127.0.0.1:1
-ROUTER_KEY=rp-mock
+UPSTREAM_MASTER_KEY=$(openssl rand -hex 32)
+UPSTREAM_ALLOWED_ORIGINS='["http://127.0.0.1:1"]'
 PUBLIC_ORIGIN=http://127.0.0.1:5321
 LOCAL_MAIL=1
 ENV
@@ -85,3 +86,15 @@ compose exec -T db pg_restore -U station --exit-on-error -d recovery < "$tmp/rec
 check=$(compose exec -T db psql -U station -d recovery -Atc "SELECT count(*) FROM users u JOIN wallets w ON u.id=w.uid WHERE w.balance=42000000 AND w.balance=(SELECT sum(amount) FROM wallet_transactions WHERE uid=u.id)")
 test "$check" = 1
 echo "独立恢复库的用户、余额、流水和模拟 RouterAPI 数据一致"
+# 纯独立模式仅恢复网关数据库和持有直连主密钥的独立配置包，完全不读取 RouterAPI 目录。
+mkdir "$tmp/only-data" "$tmp/only-keys" "$tmp/only-recovery"
+unset ROUTER_DATA_DIR
+BACKUP_MODE=station DATA_DEST="$tmp/only-data" KEY_DEST="$tmp/only-keys" deploy/backup.sh
+for name in only-data only-keys; do
+    gpg --quiet --batch -d "$tmp/$name"/*.gpg | tar -C "$tmp/only-recovery" -xf -
+done
+test ! -e "$tmp/only-recovery/workspace.db"
+test ! -e "$tmp/only-recovery/master.key"
+cmp "$STATION_ENV_FILE" "$tmp/only-recovery/station.env"
+compose exec -T db pg_restore --list < "$tmp/only-recovery/station.dump" >/dev/null
+echo "纯独立部署的数据库与密钥包校验通过"
