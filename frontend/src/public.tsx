@@ -4,7 +4,6 @@ import {
   ArrowRight,
   BookOpen,
   Terminal,
-  Layers,
   ShieldCheck,
   Activity,
   Sun,
@@ -15,102 +14,74 @@ import {
   CodeXml,
   SquareTerminal,
   Workflow,
+  Globe,
+  KeyRound,
+  Zap,
   Braces,
 } from "lucide-react";
-import { api, hold, money, type PublicInfo } from "./api";
+import { api, type PublicInfo } from "./api";
+import { Prices } from "./prices";
 import { StackArt } from "./art";
 import { Brand } from "./brand";
 import { useTheme } from "./theme";
 import { pages, guides, type GuideName, type PublicPath } from "./pages";
 
-/** 公开价格与控制台共用一个组件。静态 HTML 只描述计费逻辑，金额从实时目录取得。 */
-export function Prices({
-  info,
-  standalone = false,
-  failed = false,
-}: {
-  info?: PublicInfo;
-  standalone?: boolean;
-  failed?: boolean;
-}) {
-  const Heading = standalone ? "h1" : "h2";
+/** 复制按钮仅用于公开地址和示例。内容变化时用 key 重新挂载，旧的异步结果不能误报新内容已复制。 */
+function CopyControl({ text, label }: { text: string; label: string }) {
+  const [status, setStatus] = useState("");
+  useEffect(() => {
+    if (!status) return;
+    const timer = window.setTimeout(() => setStatus(""), 1800);
+    return () => clearTimeout(timer);
+  }, [status]);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus("已复制");
+    } catch {
+      setStatus("请手动复制");
+    }
+  }
   return (
-    <section className="prices" id="prices">
-      <div className="sectionTop">
-        <div>
-          <Heading>模型价格</Heading>
-          <p>按实际用量计费，单位为人民币元 / 百万 Token</p>
-        </div>
-        <span className="capsule">
-          <Layers size={14} />
-          标准档
-        </span>
+    <button
+      type="button"
+      onClick={copy}
+      aria-label={label}
+      className="copyCode"
+    >
+      {status === "已复制" ? <Check size={15} /> : <Copy size={15} />}
+      <span aria-live="polite">{status || "复制"}</span>
+    </button>
+  );
+}
+
+/** 首页与接入指南共用公开基址，静态文档使用构建域名，接管后与示例一起使用当前域名。 */
+function Endpoint({ origin }: { origin: string }) {
+  const url = origin + "/v1";
+  return (
+    <div className="endpoint">
+      <Globe size={18} />
+      <div>
+        <small>API Base URL</small>
+        <code>{url}</code>
       </div>
-      {!info ? (
-        <p className="catalogNotice" role="status">
-          {failed ? (
-            "暂时无法读取实时价格，请刷新后重试。"
-          ) : (
-            <>
-              <span>正在读取最新模型和价格…</span>
-              <noscript>
-                启用 JavaScript 后可查看当前开放模型、单价和最高预留金额。
-              </noscript>
-            </>
-          )}
-        </p>
-      ) : info.prices.length ? (
-        <div className="tableWrap">
-          <table>
-            <thead>
-              <tr>
-                {[
-                  "模型",
-                  "未缓存输入",
-                  "缓存输入",
-                  "输出",
-                  "最高预留 / 次",
-                  "上下文 / 输出上限",
-                ].map((x) => (
-                  <th key={x}>{x}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {info.prices.map((p) => (
-                <tr key={String(p.model)}>
-                  <td>
-                    <strong>{p.model}</strong>
-                    {p.compact && <span className="chip">Compact</span>}
-                  </td>
-                  <td data-label="未缓存输入">{money(p.input)}</td>
-                  <td data-label="缓存输入">{money(p.cached)}</td>
-                  <td data-label="输出">{money(p.output)}</td>
-                  <td data-label="最高预留 / 次">{money(hold(p))}</td>
-                  <td data-label="上下文 / 输出上限">
-                    {Number(p.context_limit).toLocaleString()} /{" "}
-                    {Number(p.output_limit).toLocaleString()}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <div className="empty">暂未开放模型，请稍后再来。</div>
-      )}
-      <p className="note">
-        请求前按完整上下文和输出上限冻结余额，结算后释放差额。未报告缓存明细时按未缓存输入计费。用量不明时最多待核约
-        30 分钟。仅标有 Compact 的模型支持远程压缩。
-      </p>
-    </section>
+      <CopyControl key={url} text={url} label="复制 API 地址" />
+    </div>
   );
 }
 
 /** 首页只介绍服务，价格与具体教程通过普通链接访问。 */
-function Home({ info, logged }: { info?: PublicInfo; logged: boolean }) {
+function Home({
+  info,
+  logged,
+  origin,
+}: {
+  info?: PublicInfo;
+  logged: boolean;
+  origin: string;
+}) {
   return (
-    <main className="site">
+    <main className="site home">
       {info?.settings.announcement && (
         <p className="notice">{info.settings.announcement}</p>
       )}
@@ -127,8 +98,9 @@ function Home({ info, logged }: { info?: PublicInfo; logged: boolean }) {
           <p>
             为开发者提供统一的 Responses API 入口。
             <br />
-            按量付费，每次调用的用量和费用都清晰可查。
+            按量付费，每次调用的用量和费用清晰可查。
           </p>
+          <Endpoint origin={origin} />
           <div className="actions">
             <a
               className="action primary"
@@ -256,29 +228,15 @@ const icons = {
   curl: CodeXml,
 };
 
-/** 无脚本时保留可读可选的示例，复制只在浏览器接管后启用。 */
-function Snippet({ text }: { text: string }) {
-  const [status, setStatus] = useState("");
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setStatus("已复制");
-    } catch {
-      setStatus("请选择文字复制");
-    }
-    setTimeout(() => setStatus(""), 2000);
-  };
+/** 复制与展示共用同一字符串。无脚本时保留可读、可选的示例。 */
+function Snippet({ text, name }: { text: string; name: GuideName }) {
   return (
     <div className="code">
-      <button
-        className="copyCode"
-        type="button"
-        onClick={copy}
-        aria-label="复制示例"
-      >
-        {status === "已复制" ? <Check size={15} /> : <Copy size={15} />}
-        <span aria-live="polite">{status || "复制"}</span>
-      </button>
+      <div className="codeHeader">
+        <Terminal size={16} />
+        {name === "Codex" ? "~/.codex/config.toml" : name}
+        <CopyControl key={text} text={text} label="复制示例" />
+      </div>
       <pre>
         <code>{text}</code>
       </pre>
@@ -296,7 +254,12 @@ export function Guide({ info }: { info: PublicInfo }) {
       <p>
         请先将客户密钥设置为本机环境变量 <code>OPENAI_API_KEY</code>。
       </p>
-      <div className="clientNav">
+      <div
+        className="clientNav"
+        role="group"
+        aria-label="客户端"
+        style={{ "--client": guides.indexOf(guide) } as React.CSSProperties}
+      >
         {guides.map((item) => (
           <button
             key={item.name}
@@ -307,16 +270,19 @@ export function Guide({ info }: { info: PublicInfo }) {
           </button>
         ))}
       </div>
-      <p>{guide.setup}</p>
-      <Snippet text={example(active, location.origin, info)} />
-      <p className="note">
-        真实测试会消耗余额。<a href={guide.path}>查看完整教程 →</a>
-      </p>
+      {/* 保留按钮和焦点，只重建选中的示例，避免切换时沿用旧客户端的复制提示。 */}
+      <div className="guideExample" key={active}>
+        <p>{guide.setup}</p>
+        <Snippet name={active} text={example(active, location.origin, info)} />
+        <p className="note">
+          真实测试会消耗余额。<a href={guide.path}>查看完整教程 →</a>
+        </p>
+      </div>
     </section>
   );
 }
 
-/** 公开指南首页提供准备步骤，按应用选择教程，每篇教程可直接访问、复制和交叉导航。 */
+/** 使用固定的目录顺序，在独立的静态教程间也能识别当前客户端。窄屏下目录排列到正文上方。 */
 function GuidePage({
   path,
   info,
@@ -327,88 +293,111 @@ function GuidePage({
   origin: string;
 }) {
   const current = guides.find((item) => item.path === path);
-  if (!current)
-    return (
-      <main className="site subpage">
-        <div className="eyebrow">
-          <BookOpen size={15} />
-          RESPONSES API
-        </div>
-        <h1>接入指南</h1>
-        <p>选择你的客户端，按对应教程配置 API 地址、密钥和模型。</p>
-        <div className="guideGrid">
-          {guides.map((item) => {
-            const Icon = icons[item.name];
-            return (
-              <a href={item.path} key={item.path}>
-                <Icon size={23} />
-                <div>
-                  <h2>{item.name}</h2>
-                  <p>{item.blurb}</p>
-                </div>
-                <ChevronRight size={19} />
-              </a>
-            );
-          })}
-        </div>
-        <div className="explain">
-          <h2>开始前的准备</h2>
-          <ol>
-            <li>
-              <a href="/app/#register">注册账号</a>{" "}
-              并验证邮箱，在充值中心兑换余额。
-            </li>
-            <li>
-              在 <a href="/app/#keys">API 密钥</a>{" "}
-              中创建客户密钥并立即保存。不要将密钥提交到代码仓库。
-            </li>
-            <li>
-              查看 <a href="/prices/">模型价格</a>，选用已开放的模型。API 基址为{" "}
-              <code>{origin}/v1</code>。
-            </li>
-          </ol>
-        </div>
-      </main>
-    );
+  const links = [
+    { path: "/guide/", name: "快速开始", icon: Zap },
+    ...guides.map((item) => ({ ...item, icon: icons[item.name] })),
+  ];
   return (
-    <main className="site subpage tutorial">
-      <a className="crumb" href="/guide/">
-        接入指南
-      </a>
-      <ChevronRight size={14} />
-      {current.name}
-      <h1>{pages[path].title}</h1>
-      <nav className="clientNav" aria-label="客户端教程">
-        {guides.map((item) => (
-          <a
-            key={item.path}
-            href={item.path}
-            aria-current={item === current ? "page" : undefined}
-          >
-            {item.name}
-          </a>
-        ))}
-      </nav>
-      <h2>1. 准备密钥和模型</h2>
-      <p>
-        在 <a href="/app/#keys">控制台</a> 创建 API 密钥。
-        {current.name !== "CC Switch" && (
-          <>
-            把它设置为本机环境变量 <code>OPENAI_API_KEY</code>。
-          </>
+    <main className="site docs">
+      <div className="docsHeader">
+        <BookOpen size={20} />
+        <strong>接入指南</strong>
+        <a href="/app/#keys" className="action">
+          <KeyRound size={16} />
+          管理密钥
+        </a>
+      </div>
+      <div className="docsLayout">
+        <nav className="docsNav" aria-label="客户端教程">
+          {links.map(({ path: url, name, icon: Icon }) => (
+            <a
+              key={url}
+              href={url}
+              aria-current={path === url ? "page" : undefined}
+            >
+              {path === url && (
+                <span className="docsMarker" aria-hidden="true" />
+              )}
+              <Icon size={17} />
+              {name}
+            </a>
+          ))}
+        </nav>
+        {current ? (
+          <article className="subpage tutorial">
+            <div className="crumbs">
+              <a className="crumb" href="/guide/">
+                接入指南
+              </a>
+              <ChevronRight size={14} />
+              {current.name}
+            </div>
+            <h1>{pages[path].title}</h1>
+            <p>{current.blurb}</p>
+            <h2>1. 准备密钥和模型</h2>
+            <p>
+              在 <a href="/app/#keys">控制台</a> 创建 API 密钥。
+              {current.name !== "CC Switch" && (
+                <>
+                  把它设置为本机环境变量 <code>OPENAI_API_KEY</code>。
+                </>
+              )}
+              请从 <a href="/prices/">模型价格</a>{" "}
+              页面选择已开放的模型，替换示例中的模型名。实际调用将消耗余额。
+            </p>
+            <h2>2. 配置 {current.name}</h2>
+            <p>{current.setup}</p>
+            <Snippet
+              name={current.name}
+              text={example(current.name, origin, info)}
+            />
+            <h2>3. 验证调用</h2>
+            <p>{current.check}</p>
+            <a className="action" href="/app/#requests">
+              查看使用记录
+              <ArrowRight size={16} />
+            </a>
+          </article>
+        ) : (
+          <article className="subpage startGuide">
+            <h1>快速开始</h1>
+            <p>选择你的客户端，按对应教程配置 API 地址、密钥和模型。</p>
+            <Endpoint origin={origin} />
+            <h2>开始前的准备</h2>
+            <ol className="steps">
+              <li>
+                <a href="/app/#register">注册账号</a>{" "}
+                并验证邮箱，在充值中心兑换余额。
+              </li>
+              <li>
+                在 <a href="/app/#keys">API 密钥</a>{" "}
+                中创建客户密钥并立即保存。不要将密钥提交到代码仓库。
+              </li>
+              <li>
+                查看 <a href="/prices/">模型价格</a>，选用已开放的模型。
+              </li>
+            </ol>
+            <h2>可用接口</h2>
+            <p>
+              请求头使用 <code>Authorization: Bearer $OPENAI_API_KEY</code>。
+            </p>
+            <dl className="endpoints">
+              <div>
+                <dt>GET /v1/models</dt>
+                <dd>查询当前可用模型</dd>
+              </div>
+              <div>
+                <dt>POST /v1/responses</dt>
+                <dd>普通响应、流式输出和本地工具调用</dd>
+              </div>
+              <div>
+                <dt>POST /v1/responses/compact</dt>
+                <dd>远程压缩，仅支持标有 Compact 的模型</dd>
+              </div>
+            </dl>
+          </article>
         )}
-        请从 <a href="/prices/">模型价格</a>{" "}
-        页面选择已开放的模型，替换示例中的模型名。实际调用将消耗余额。
-      </p>
-      <h2>2. 配置 {current.name}</h2>
-      <p>{current.setup}</p>
-      <Snippet text={example(current.name, origin, info)} />
-      <h2>3. 验证调用</h2>
-      <p>{current.check}</p>
-      <a className="action" href="/app/#requests">
-        查看使用记录
-        <ArrowRight size={16} />
-      </a>
+      </div>
     </main>
   );
 }
@@ -493,19 +482,20 @@ export function PublicSite({
         <div className="site">
           <Brand site={info?.settings.site || site} />
           <nav aria-label="主导航">
-            {nav.map(([url, title]) => (
-              <a
-                key={url}
-                href={url}
-                aria-current={
-                  url === path || (url === "/guide/" && path.startsWith(url))
-                    ? "page"
-                    : undefined
-                }
-              >
-                {title}
-              </a>
-            ))}
+            {nav.map(([url, title]) => {
+              const active =
+                url === path || (url === "/guide/" && path.startsWith(url));
+              return (
+                <a
+                  key={url}
+                  href={url}
+                  aria-current={active ? "page" : undefined}
+                >
+                  {active && <span className="navMarker" aria-hidden="true" />}
+                  {title}
+                </a>
+              );
+            })}
           </nav>
           <div className="actions">
             <button
@@ -534,7 +524,7 @@ export function PublicSite({
         </div>
       </header>
       {path === "/" ? (
-        <Home info={info} logged={logged} />
+        <Home info={info} logged={logged} origin={base} />
       ) : path === "/terms/" ? (
         <Terms info={info} />
       ) : path === "/prices/" ? (

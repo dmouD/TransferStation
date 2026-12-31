@@ -46,6 +46,8 @@ export function CopyButton({ text }: { text: string }) {
 export function Secret({ value, clear }: { value: string; clear: () => void }) {
   return (
     <Modal
+      className="editorDialog"
+      transitionName=""
       open={!!value}
       onCancel={clear}
       title="请立即保存"

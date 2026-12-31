@@ -2,8 +2,9 @@
 import { createRoot, hydrateRoot } from "react-dom/client";
 import { PublicSite } from "./public";
 import { pages, type PublicPath } from "./pages";
-import { initTheme } from "./theme";
 import "./styles.css";
+import "./prices.css";
+import "./motion.css";
 
 const root = document.getElementById("root")!;
 const path = location.pathname.replace(/(?:\/index\.html|\/+)?$/, "/");
@@ -33,7 +34,6 @@ function legacy() {
   return false;
 }
 
-initTheme();
 if (path === "/app/") {
   void import("./app");
 } else if (!legacy()) {

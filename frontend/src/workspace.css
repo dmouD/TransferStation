@@ -1,0 +1,178 @@
+/* 客户端和运营端共用的工作区。侧栏、标题栏常驻，主体按哈希路由挂载，不保留上一页的敏感数据。 */
+.sidebar nav {
+  --nav-height: 36px;
+  position: relative;
+  isolation: isolate;
+  margin-top: 12px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  overscroll-behavior: contain;
+}
+.sidebar nav small {
+  display: flex;
+  align-items: center;
+  height: 38px;
+  padding: 8px 13px 0;
+}
+.sidebar .operatorMenu {
+  margin-top: 5px;
+  --nav-height: 34px;
+}
+.sidebar .operatorMenu small {
+  height: 32px;
+}
+@media (max-width: 830px), (pointer: coarse) {
+  .sidebar nav,
+  .sidebar .operatorMenu {
+    --nav-height: 44px;
+  }
+}
+
+/* 高亮块和链接等高，首次定位之前隐藏，避免打开深链接时从菜单顶部滑入。 */
+.sidebar nav a,
+.sidebar .navHighlight {
+  height: var(--nav-height);
+  padding-block: 0;
+}
+.sidebar .navHighlight {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: 9px;
+  background: var(--tint);
+  transform: translateY(var(--selected-top));
+}
+.sidebar nav:not([style]) .navHighlight {
+  display: none;
+}
+.sidebar nav a.selected {
+  background: transparent;
+}
+.sidebar nav a:not(.selected):hover {
+  background: var(--panel);
+  font-weight: 400;
+}
+.sidebar nav a:focus-visible,
+.sidebar .bottom a:focus-visible,
+.work .links a:focus-visible,
+.work .quick a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.sidebar .bottom .ant-btn span {
+  padding-inline: 0;
+}
+.sidebar .brand {
+  color: var(--ink);
+}
+.work .bar h2 > span {
+  display: inline-block;
+}
+
+/* 七天用量始终按等宽列排列。窄屏收紧标签间距，精确值可从柱子的无障碍名称获取。 */
+.work .trendHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+.work .trendHead .ant-segmented {
+  color: var(--sub);
+  background: var(--panel);
+}
+.work .trendHead :is(.ant-segmented-item-selected, .ant-segmented-thumb) {
+  background: var(--surface);
+  color: var(--accent);
+}
+.work .chart {
+  gap: 0;
+  margin: 16px auto 0;
+}
+.work .chart > div {
+  min-width: 0;
+}
+.work .chart span {
+  transform-origin: bottom;
+}
+.work .chart > div:hover b {
+  color: var(--accent);
+}
+.work .quick .actions {
+  flex-wrap: wrap;
+  gap: 16px;
+}
+.work .quick a {
+  margin: 0;
+  min-height: 38px;
+}
+.work .panel h3 {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .work .chart b,
+  .work .chart small {
+    font-size: 11px;
+  }
+}
+
+/* 只在挂载时让新标题和各区域依次入场。延迟封顶，快速连点不会排队，刷新数据和换肤也不重播。 */
+@media (prefers-reduced-motion: no-preference) {
+  .sidebar .navHighlight {
+    transition: transform var(--motion-enter) var(--ease-out);
+  }
+  .sidebar nav a,
+  .sidebar .bottom a,
+  .work .links a {
+    transition:
+      color var(--motion-fast),
+      background-color var(--motion-fast);
+  }
+  .sidebar nav a svg,
+  .work .links a svg:last-child,
+  .work .quick a svg {
+    transition: transform var(--motion-fast) var(--ease-out);
+  }
+  .sidebar nav a:is(:hover, :focus-visible) svg {
+    transform: scale(1.12);
+  }
+  .sidebar nav a:is(:hover, :focus-visible) .lucide-key-round {
+    transform: rotate(-18deg);
+  }
+  .sidebar nav a:is(:hover, :focus-visible) .lucide-settings {
+    transform: rotate(45deg);
+  }
+  .work .links a:is(:hover, :focus-visible) svg:last-child {
+    transform: translateX(3px);
+  }
+  .work .quick a:is(:hover, :focus-visible) svg {
+    transform: translate(2px, -2px);
+  }
+  .work .bar h2 > span,
+  .work main > :is(.stats, .split, .panel, .ant-alert) {
+    animation: workspaceEnter var(--motion-enter) var(--ease-out) backwards;
+  }
+  .work main > :nth-child(2) {
+    animation-delay: 28ms;
+  }
+  .work main > :nth-child(n + 3) {
+    animation-delay: 56ms;
+  }
+  .work .chart span {
+    animation: growColumn 350ms var(--ease-out) backwards;
+    transition: height var(--motion-enter) var(--ease-out);
+  }
+}
+@keyframes workspaceEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes growColumn {
+  from {
+    transform: scaleY(0);
+  }
+}

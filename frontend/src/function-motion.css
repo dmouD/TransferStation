@@ -1,0 +1,168 @@
+/* 账户页与工作区表单使用同一入场节奏。遮罩只随弹窗出现，内部切换不反复闪烁。 */
+.ant-modal-root .ant-modal-mask.authBackdrop {
+  background:
+    radial-gradient(ellipse at 30% 32%, var(--tint), transparent 64%), var(--bg);
+}
+.ant-modal.authDialog {
+  top: clamp(12px, 50dvh - 272px, 210px);
+}
+.authLayout {
+  display: grid;
+  grid-template-columns: 46% minmax(0, 1fr);
+  border-radius: 24px;
+  box-shadow: 0 20px 70px #281c6421;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  overflow: clip;
+  pointer-events: auto;
+}
+.authBrand {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  padding: 38px 0;
+  background: radial-gradient(ellipse, #5033b7, transparent 78%), #1d1744;
+}
+.authBrand .brand,
+.authBrand p {
+  margin-inline: 34px;
+  overflow: hidden;
+  color: white;
+}
+.authBrand p {
+  font-weight: 500;
+  letter-spacing: 0.5px;
+  color: #d4cef9;
+}
+.authDialog .authLayout .ant-modal-container {
+  padding: 38px;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--surface);
+}
+.authDialog .ant-modal-header {
+  background: transparent;
+}
+.authDialog .ant-modal-title h1 {
+  color: var(--ink);
+  font-size: 26px;
+  /* 标题仅供切换时定位，保留所有实际可操作控件的键盘焦点框。 */
+  outline: none;
+}
+.authDialog .ant-form-vertical .ant-form-item .ant-form-item-label > label {
+  height: auto;
+}
+.authDialog .authLinks a,
+.authDialog .note a {
+  color: var(--accent);
+}
+.authDialog a:hover {
+  text-decoration: underline;
+}
+.authDialog .ant-input-prefix {
+  margin-inline-end: 10px;
+  color: var(--sub);
+}
+.authDialog .note {
+  margin-bottom: 16px;
+}
+.authFrame {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto;
+}
+.authClip {
+  min-height: 0;
+  overflow: clip;
+  overflow-clip-margin: 4px;
+}
+.authStep {
+  display: flow-root;
+}
+.authStep .inline .ant-form-item {
+  min-width: 0;
+}
+.recordResults[aria-busy="true"] .empty {
+  display: grid;
+  place-items: center;
+  height: var(--records-height, 144px);
+  padding-block: 0;
+  min-height: 3em;
+}
+@media (max-width: 779px) {
+  .ant-modal-root .ant-modal.authDialog {
+    top: clamp(8px, 50dvh - 330px, 110px);
+    max-width: min(440px, 100vw - 28px);
+  }
+  .authLayout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .authBrand {
+    padding: 20px 0;
+  }
+  .authBrand .brand {
+    margin-inline: 24px;
+  }
+  .authBrand .art,
+  .authBrand p {
+    display: none;
+  }
+  .authDialog .authLayout .ant-modal-container {
+    padding: 24px;
+  }
+}
+
+/* 只动画新挂载的记录，限制到首屏行数。原地刷新保留现有行和滚动位置。 */
+@media (prefers-reduced-motion: no-preference) {
+  .editorDialog,
+  .authDialog {
+    animation: dialog-enter var(--motion-enter) var(--ease-out) backwards;
+  }
+  .authFrame {
+    transition: grid-template-rows var(--motion-enter) var(--ease-out);
+  }
+  .authStep,
+  .authControls,
+  .adminOtp .ant-form-item {
+    animation: auth-step-in var(--motion-enter) var(--ease-out) backwards;
+  }
+  .otpToggle {
+    transition: color var(--motion-fast);
+  }
+  .otpToggle svg:last-child {
+    transition: transform var(--motion-enter) var(--ease-out);
+  }
+  .recordResults tbody tr:nth-child(-n + 8),
+  .recordResults dl {
+    animation: record-reveal var(--motion-fast) var(--ease-out) backwards;
+  }
+  .recordResults[aria-busy="true"] .empty {
+    animation: record-reveal var(--motion-fast) ease-out 110ms backwards;
+  }
+}
+@keyframes dialog-enter {
+  from {
+    opacity: 0;
+    transform: translateY(9px);
+  }
+}
+@keyframes auth-step-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+}
+@keyframes record-reveal {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Spin 的圆点由控件库单独循环播放，不受 ConfigProvider 的弹层动效开关控制。 */
+@media (prefers-reduced-motion: reduce) {
+  .ant-spin .ant-spin-dot-spin,
+  .ant-spin .ant-spin-dot-item {
+    animation: none !important;
+  }
+}

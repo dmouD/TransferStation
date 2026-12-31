@@ -3,7 +3,7 @@ export function Brand({ site }: { site: string }) {
   return (
     <a className="brand" href="/">
       <img width="35" height="35" alt="" src="/mark.svg" />
-      {site}
+      <span title={site}>{site}</span>
     </a>
   );
 }

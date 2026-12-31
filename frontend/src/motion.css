@@ -1,0 +1,168 @@
+/* 公开页面与共用控件的动效。默认保留静态布局，减少动态效果的用户无需等待动画结束即可操作。 */
+.publicSite :is(a, button):focus-visible,
+.clientNav button:focus-visible,
+.copyCode:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.publicSite :is(a, button) {
+  scroll-margin-top: 132px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* 文档间只共享两个选中块。正文直接在新页面入场，实时目录、登录状态变化时不会叠上旧页面。
+     不支持跨文档过渡的浏览器仍使用普通链接和下方的分段入场。 */
+  .navMarker {
+    view-transition-name: main-nav;
+  }
+  .docsMarker {
+    view-transition-name: guide-nav;
+  }
+  ::view-transition {
+    pointer-events: none;
+  }
+  ::view-transition-group(*) {
+    animation-duration: var(--motion-enter);
+    animation-timing-function: var(--ease-out);
+  }
+
+  .publicSite main:is(.terms, .subpage),
+  .docsLayout article,
+  .guideExample,
+  .home .intro > *,
+  .home .features {
+    animation: arrive var(--motion-enter) var(--ease-out) backwards;
+  }
+  .home .intro h1 {
+    animation-delay: 32ms;
+  }
+  .home .intro p,
+  .home .intro .endpoint {
+    animation-delay: 60ms;
+  }
+  .home .intro .actions,
+  .home .features {
+    animation-delay: 90ms;
+  }
+  .guideExample {
+    animation-duration: 200ms;
+  }
+  .accountLoading,
+  .catalogNotice:has(noscript) {
+    animation: appear var(--motion-fast) ease-out 110ms backwards;
+  }
+
+  /* 首页只在入场时将网关层叠展开并点亮端点一次，静止后不再占用合成资源。 */
+  .hero .art {
+    animation: stackIn 540ms var(--ease-out) backwards;
+  }
+  .hero .middlePlate {
+    animation: separate 480ms var(--ease-out) backwards;
+  }
+  .hero .topPlate {
+    --lift: 38px;
+    animation: separate 600ms var(--ease-out) backwards;
+  }
+  .hero .traces {
+    animation: appear 380ms ease-out 220ms backwards;
+  }
+  .hero .nodeHalo {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: signal 750ms ease-out 350ms;
+  }
+
+  /* 换肤只过渡主要底色及文字。避免用全屏截图保存当前账户内容，也不改变表单或表格几何尺寸。 */
+  :root,
+  .header,
+  .header nav,
+  .endpoint,
+  .features,
+  .endpoints,
+  .explain,
+  .dash,
+  .sidebar,
+  .bar,
+  .panel,
+  .stat,
+  .copyUrl {
+    transition:
+      background-color var(--motion-fast),
+      border-color var(--motion-fast),
+      color var(--motion-fast);
+  }
+  .publicSite :is(a, .plain, .copyCode),
+  .clientNav button,
+  .code .copyCode {
+    transition:
+      color var(--motion-fast),
+      background-color var(--motion-fast),
+      border-color var(--motion-fast),
+      transform var(--motion-fast) var(--ease-out);
+  }
+  .publicSite :is(.action, .plain, .copyCode):active,
+  .code .copyCode:active {
+    transform: scale(0.97);
+  }
+  .endpoint .copyCode:hover {
+    background-color: color-mix(in srgb, var(--accent) 20%, var(--surface));
+  }
+  .code .copyCode:hover {
+    background-color: #525270;
+  }
+  .clientNav::before {
+    transition: transform var(--motion-enter) var(--ease-out);
+  }
+  .action .lucide-arrow-right,
+  .publicSite footer svg,
+  .docsNav svg {
+    transition: transform var(--motion-fast) var(--ease-out);
+  }
+  .publicSite
+    a:is(:hover, :focus-visible)
+    :is(.lucide-arrow-right, .lucide-chevron-right) {
+    transform: translateX(3px);
+  }
+  .docsNav a:is(:hover, :focus-visible) svg {
+    transform: scale(1.12);
+  }
+  .copyCode .lucide-check,
+  .ant-btn .lucide-check,
+  .lucide-sun,
+  .lucide-moon {
+    animation: iconIn 200ms var(--ease-out) backwards;
+  }
+}
+@keyframes arrive {
+  from {
+    opacity: 0.15;
+    transform: translateY(8px);
+  }
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes iconIn {
+  from {
+    opacity: 0;
+    transform: scale(0.75) rotate(-35deg);
+  }
+}
+@keyframes separate {
+  from {
+    transform: translateY(var(--lift, 18px));
+  }
+}
+@keyframes stackIn {
+  from {
+    opacity: 0;
+    transform: scale(0.93);
+  }
+}
+@keyframes signal {
+  40% {
+    transform: scale(1.9);
+    opacity: 0.4;
+  }
+}
