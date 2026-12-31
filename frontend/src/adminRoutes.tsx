@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { App, Button, Modal } from "antd";
 import { Layers, Plus, RadioTower, ShieldCheck } from "lucide-react";
 import { api } from "./api";
+import { protocolFor, protocols, type Protocol } from "./protocols";
 import "./adminRoutes.css";
 
 /** 单条线路的健康统计来自近一小时。成功率单位为万分比，整次成功请求的中位耗时单位为毫秒。
@@ -12,6 +13,8 @@ interface Upstream {
   id: string;
   provider: string;
   origin: string;
+  /** 旧版数据未声明协议时沿用 Responses。显式的未知协议不可当作默认协议覆盖。 */
+  protocol?: Protocol;
   /** 停用后已撤出部署清单的源仅供查阅，后台恢复授权后才能重新核对或启用。 */
   allowed: boolean;
   priority: number;
@@ -49,6 +52,11 @@ const percent = new Intl.NumberFormat("zh-CN", {
   style: "percent",
   maximumFractionDigits: 2,
 });
+
+/** 仅兼容旧清单缺少协议字段的情形。未知协议的线路只展示元数据，待管理端升级后再编辑。 */
+function routeProtocol(route: Upstream) {
+  return route.protocol === undefined ? "responses" : route.protocol;
+}
 
 /** 模型限制和映射分开提交。空范围允许全部公开型号，非空时禁止给范围外的型号设置别名。
  * 用完整 ID 做精确匹配，保留上游前缀；重复的映射源不能被后一行静默覆盖。 */
@@ -107,7 +115,11 @@ function Probe({ route, close }: { route: Upstream; close: () => void }) {
       footer={<Button onClick={close}>完成</Button>}
       onCancel={close}
     >
-      <p>仅查询模型目录，不发起推理、不计费。下方显示映射前的上游 ID。</p>
+      <p>
+        通过 <code>GET /v1/models</code> 查询{" "}
+        {protocols[routeProtocol(route)].label} 线路的原始上游
+        ID，不发起推理、不计费。
+      </p>
       {models === undefined ? (
         <p role="status">正在核对目录…</p>
       ) : models === null ? (
@@ -153,6 +165,12 @@ function RouteEditor({
   const { message } = App.useApp();
   const [provider, setProvider] = useState(route?.provider ?? "");
   const [active, setActive] = useState(route?.active ?? false);
+  const originalProtocol = route ? routeProtocol(route) : "responses";
+  const [protocol, setProtocol] = useState<Protocol>(originalProtocol);
+  const [compact, setCompact] = useState(
+    originalProtocol === "responses" && !!route?.compact,
+  );
+  const protocolChanged = !!route && protocol !== originalProtocol;
   const [rotate, setRotate] = useState(false);
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
@@ -228,10 +246,12 @@ function RouteEditor({
           id,
           provider,
           origin: route?.origin ?? fields.get("origin"),
+          protocol,
           priority: Number(fields.get("priority")),
           weight: Number(fields.get("weight")),
           active,
-          compact: fields.has("compact"),
+          // 即使浏览器恢复了旧表单的勾选状态，也不能为其他协议提交压缩能力。
+          compact: protocol === "responses" && compact,
           ...rules,
           revision: route?.revision ?? 0,
           ...(keyInput.current ? { key: keyInput.current.value } : {}),
@@ -315,7 +335,7 @@ function RouteEditor({
               ))}
             </datalist>
           </label>
-          <label className="routeWide">
+          <label>
             上游来源
             <select
               name="origin"
@@ -333,6 +353,50 @@ function RouteEditor({
               ))}
             </select>
           </label>
+          <label>
+            上游协议
+            <select
+              name="protocol"
+              value={protocol}
+              aria-describedby="routeProtocolHint"
+              onChange={(event) => {
+                const next = event.currentTarget.value;
+                if (!Object.hasOwn(protocols, next)) return;
+                setProtocol(protocolFor(next));
+                // 切换后即使再选回 Responses，也必须主动确认这条线路支持 Compact。
+                if (next !== "responses") setCompact(false);
+              }}
+            >
+              {Object.entries(protocols).map(([id, item]) => (
+                <option key={id} value={id}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div
+            className="routeWide routeProtocolHint"
+            id="routeProtocolHint"
+            role="status"
+          >
+            <span>
+              来源不含 <code>/v1</code>，目录通过 <code>GET /v1/models</code>{" "}
+              核对。
+            </span>
+            <span>
+              推理使用 <code>POST {protocols[protocol].path}</code>，服务端
+              {protocol === "messages" ? (
+                <>
+                  设置 <code>X-Api-Key</code> 和{" "}
+                  <code>Anthropic-Version: 2023-06-01</code>。
+                </>
+              ) : (
+                <>
+                  使用 <code>Authorization: Bearer</code> 认证。
+                </>
+              )}
+            </span>
+          </div>
           <label>
             优先级（0–100，数值小的优先）
             <input
@@ -390,10 +454,13 @@ function RouteEditor({
               <input
                 type="checkbox"
                 name="compact"
-                defaultChecked={route?.compact}
+                checked={compact}
+                disabled={protocol !== "responses"}
+                onChange={(event) => setCompact(event.currentTarget.checked)}
               />
               支持 Compact
             </label>
+            {protocol !== "responses" && <small>仅 Responses 可开启</small>}
             {route && (
               <label>
                 <input
@@ -419,9 +486,14 @@ function RouteEditor({
           )}
         </fieldset>
         {route && (
-          <p>
-            版本 {route.revision} · 授权代次 {route.generation}
-            。修改模型映射或轮换密钥后，旧会话无法续聊。
+          <p
+            role={protocolChanged ? "alert" : undefined}
+            className={protocolChanged ? "routeProblem" : undefined}
+          >
+            版本 {route.revision} · 授权代次 {route.generation}。
+            {protocolChanged
+              ? "更换协议将递增授权代次，旧会话无法续聊。请确认当前授权适用，必要时同时轮换密钥。"
+              : "修改协议、模型映射或轮换密钥会递增授权代次，旧会话无法续聊。"}
           </p>
         )}
         {takeover && (
@@ -452,7 +524,7 @@ function RouteEditor({
             type="primary"
             htmlType="submit"
             loading={busy}
-            danger={takeover || stopping || rotate}
+            danger={takeover || stopping || rotate || protocolChanged}
           >
             保存线路
           </Button>
@@ -462,7 +534,8 @@ function RouteEditor({
   );
 }
 
-/** 只按同池同级已启用线路计算配置占比。实际分配还会扣除冷却、型号与能力不匹配的候选。
+/** 按同池同级且协议相同的已启用线路计算原生请求的配置占比。按请求协议决定的转换候选集合
+ * 还受工具、型号和健康状态限制，不能把此处的比例视作全部流量的实际分配结果。
  * 冷却时间来自服务端，页面到期后停止显示冷却，恢复是否成功以服务端下一次请求为准。 */
 function RouteRow({
   route: r,
@@ -478,6 +551,8 @@ function RouteRow({
   probe: () => void;
 }) {
   const h = r.health;
+  const protocol = routeProtocol(r);
+  const supported = Object.hasOwn(protocols, protocol);
   const until = h.cooldown_until ? new Date(h.cooldown_until) : undefined;
   const [now, setNow] = useState(Date.now);
   const delay = (until?.getTime() ?? 0) - now;
@@ -487,7 +562,12 @@ function RouteRow({
     return () => clearTimeout(timer);
   }, [delay]);
   const share = pool
-    .filter((other) => other.active && other.priority === r.priority)
+    .filter(
+      (other) =>
+        other.active &&
+        other.priority === r.priority &&
+        routeProtocol(other) === protocol,
+    )
     .reduce((sum, other) => sum + other.weight, 0);
   const backup = pool.some(
     (other) => other.active && other.priority < r.priority,
@@ -497,6 +577,9 @@ function RouteRow({
       <div className="routeIdentity">
         <div>
           <strong>{r.id}</strong>
+          <span className="routeProtocolName">
+            {supported ? protocols[protocol].label : "未知协议"}
+          </span>
           {!r.active ? (
             <span>已停用</span>
           ) : delay > 0 ? (
@@ -508,6 +591,11 @@ function RouteRow({
           )}
         </div>
         <small>{r.origin}</small>
+        {!supported && (
+          <small className="routeCooling">
+            请更新管理端后再操作此协议的线路。
+          </small>
+        )}
         {!enabled && (
           <small className="routeCooling">
             来源未获准。请先恢复服务端允许清单。
@@ -516,7 +604,7 @@ function RouteRow({
         <details>
           <summary>
             {r.models.length ? r.models.length + " 个公开型号" : "全部公开型号"}
-            {r.compact && " · Compact"}
+            {protocol === "responses" && r.compact && " · Compact"}
           </summary>
           {r.models.length ? (
             <p>{r.models.join("、")}</p>
@@ -539,9 +627,11 @@ function RouteRow({
         </strong>
         <small>
           权重 {r.weight}
-          {r.active && " · " + percent.format(r.weight / share)}
+          {r.active &&
+            supported &&
+            " · 原生 " + percent.format(r.weight / share)}
         </small>
-        {r.active && (
+        {r.active && supported && (
           <div aria-hidden className="routeBar">
             <i style={{ width: (100 * r.weight) / share + "%" }} />
           </div>
@@ -562,10 +652,10 @@ function RouteRow({
         )}
       </div>
       <div className="routeButtons">
-        <Button disabled={!enabled} onClick={probe}>
+        <Button disabled={!enabled || !supported} onClick={probe}>
           核对目录
         </Button>
-        <Button disabled={!enabled} onClick={edit}>
+        <Button disabled={!enabled || !supported} onClick={edit}>
           编辑线路
         </Button>
       </div>
@@ -654,7 +744,8 @@ export function AdminRoutes() {
           </div>
         </div>
         <p>
-          优先级数字小的先用，同级按权重分流。占比按启用配置估算，实际分配还取决于型号、能力、健康和会话绑定。
+          同池先选优先级数字小的线路。同级优先原生协议，再尝试兼容转换，组内按权重分流。
+          原生占比按同级、同协议的启用线路估算，实际分配还受型号、健康和会话绑定限制。
         </p>
         <p>
           统计近 1

@@ -6,10 +6,12 @@ export function CopyControl({
   text,
   label,
   compact = false,
+  caption = "复制",
 }: {
   text: string;
   label: string;
   compact?: boolean;
+  caption?: string;
 }) {
   const [status, setStatus] = useState("");
   useEffect(() => {
@@ -34,7 +36,7 @@ export function CopyControl({
       className="copyCode"
     >
       {status === "已复制" ? <Check size={15} /> : <Copy size={15} />}
-      <span aria-live="polite">{status || (compact ? "" : "复制")}</span>
+      <span aria-live="polite">{status || (compact ? "" : caption)}</span>
     </button>
   );
 }

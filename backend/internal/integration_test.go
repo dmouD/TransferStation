@@ -120,7 +120,9 @@ func TestLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	must("/v1/chat/completions", "", "{}", 404)
+	must("/v1/chat/completions", "", "{}", 401)
+	must("/v1/messages", "", "{}", 401)
+	must("/v1/unlisted", "", "{}", 404)
 	must("/v1/models", "", "", 401)
 	if err := s.Bootstrap(ctx, "ops@example.test", "test-station-123"); err != nil {
 		t.Fatal(err)

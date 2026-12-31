@@ -2,24 +2,23 @@
 import { useEffect, useState } from "react";
 import {
   ArrowRight,
+  ArrowUpRight,
   BookOpen,
+  Box,
   Terminal,
-  ShieldCheck,
-  Activity,
   Sun,
   Moon,
   ChevronRight,
-  CodeXml,
-  SquareTerminal,
-  Workflow,
   Globe,
   KeyRound,
   Zap,
-  Braces,
 } from "lucide-react";
-import { api, type PublicInfo } from "./api";
+import { api, money, type PublicInfo } from "./api";
+import { protocols, type Protocol } from "./protocols";
 import { CopyControl } from "./copy";
+import { ClientExample, guideIcons, useGuideModel } from "./guide";
 import { Prices } from "./prices";
+import "./home.css";
 import { StackArt } from "./art";
 import { Brand } from "./brand";
 import { useTheme } from "./theme";
@@ -27,12 +26,28 @@ import { pages, guides, type GuideName, type PublicPath } from "./pages";
 
 /** 首页与接入指南共用公开基址，静态文档使用构建域名，接管后与示例一起使用当前域名。 */
 function Endpoint({ origin }: { origin: string }) {
-  const url = origin + "/v1";
+  const [claude, setClaude] = useState(false);
+  const url = claude ? origin : origin + "/v1";
   return (
     <div className="endpoint">
       <Globe size={18} />
       <div>
-        <small>API Base URL</small>
+        <div className="baseSwitch" role="group" aria-label="切换客户端基址">
+          <button
+            type="button"
+            aria-pressed={!claude}
+            onClick={() => setClaude(false)}
+          >
+            Codex / OpenCode
+          </button>
+          <button
+            type="button"
+            aria-pressed={claude}
+            onClick={() => setClaude(true)}
+          >
+            Claude Code
+          </button>
+        </div>
         <code>{url}</code>
       </div>
       <CopyControl key={url} text={url} label="复制 API 地址" />
@@ -40,14 +55,74 @@ function Endpoint({ origin }: { origin: string }) {
   );
 }
 
-/** 首页只介绍服务，价格与具体教程通过普通链接访问。 */
+/** 首页只预览标准目录的前三项，不查询商家报价。静态页面与接口失败时仍保留广场入口。 */
+function ModelPreview({
+  info,
+  failed,
+}: {
+  info?: PublicInfo;
+  failed: boolean;
+}) {
+  const prices = info?.prices.slice(0, 3);
+  return (
+    <section className="modelPreview" aria-labelledby="previewTitle">
+      <div className="previewHeader">
+        <h2 id="previewTitle">模型预览</h2>
+        <a href="/models/">
+          浏览全部模型 <ArrowRight size={15} aria-hidden="true" />
+        </a>
+      </div>
+      {prices?.length ? (
+        <>
+          <p>平台标准价 · 元 / 百万 Token</p>
+          <ul>
+            {prices.map((price) => {
+              const model = String(price.model);
+              return (
+                <li key={model}>
+                  <a href={"/models/?model=" + encodeURIComponent(model)}>
+                    <span className="previewModel">
+                      <Box size={17} aria-hidden="true" />
+                      <strong title={model}>{model}</strong>
+                      <ArrowUpRight size={16} aria-hidden="true" />
+                    </span>
+                    <span className="previewRates">
+                      <span>
+                        未缓存输入 <b>{money(price.input)}</b>
+                      </span>
+                      <span>
+                        输出 <b>{money(price.output)}</b>
+                      </span>
+                    </span>
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      ) : (
+        <p role="status">
+          {failed
+            ? "暂时无法读取模型，请稍后重试。"
+            : info
+              ? "暂未开放模型。"
+              : "在模型广场按协议筛选型号，比较商家报价和上下文上限。"}
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** 首页提供基址、教程和型号入口。搜索、筛选、商家比价均在独立的模型广场中进行。 */
 function Home({
   info,
   logged,
+  failed,
   origin,
 }: {
   info?: PublicInfo;
   logged: boolean;
+  failed: boolean;
   origin: string;
 }) {
   return (
@@ -58,17 +133,15 @@ function Home({
       <div className="hero">
         <div className="intro">
           <div className="eyebrow">
-            <Terminal size={16} /> CODEX · RESPONSES API
+            <Terminal size={15} /> RESPONSES · MESSAGES · CHAT
           </div>
           <h1>
-            一个密钥，
-            <br />
-            接入 <em>Codex</em>
+            一个密钥，<em>接入多种模型</em>
           </h1>
           <p>
-            为开发者提供统一的 Responses API 入口。
+            在 Codex、Claude Code 和 OpenCode 中切换模型。
             <br />
-            按量付费，每次调用的用量和费用清晰可查。
+            按报价和可用性选择商家，按实际用量付费。
           </p>
           <Endpoint origin={origin} />
           <div className="actions">
@@ -87,26 +160,7 @@ function Home({
         </div>
         <StackArt />
       </div>
-      <div className="features">
-        {[
-          [Terminal, "原生 Responses", "流式输出与本地工具调用"],
-          [Activity, "透明计费", "区分输入、缓存和输出用量"],
-          [ShieldCheck, "额度可控", "独立设置每把密钥的消费上限"],
-        ].map(([Icon, x, y]) => {
-          const Item = Icon as typeof Terminal;
-          return (
-            <div key={String(x)}>
-              <i>
-                <Item size={21} />
-              </i>
-              <div>
-                <b>{String(x)}</b>
-                <small>{String(y)}</small>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+      <ModelPreview info={info} failed={failed} />
     </main>
   );
 }
@@ -143,162 +197,13 @@ function Terms({ info }: { info?: PublicInfo }) {
   );
 }
 
-/** 客户端示例在构建时以公开域名为基准，浏览器中用当前域名和最新可售模型替换占位值。 */
-function example(tab: GuideName, origin: string, selected?: string) {
-  const url = origin + "/v1",
-    model = selected || "MODEL_ID";
-  const snippets: Record<GuideName, string> = {
-    Codex: [
-      'model_provider = "station"',
-      'model = "' + model + '"',
-      "",
-      "[model_providers.station]",
-      'name = "TransferStation"',
-      'base_url = "' + url + '"',
-      'env_key = "OPENAI_API_KEY"',
-      'wire_api = "responses"',
-      "supports_websockets = false",
-      "request_max_retries = 0",
-      "stream_max_retries = 0",
-    ].join("\n"),
-    "CC Switch": [
-      "客户端    Codex",
-      "类型      自定义供应商",
-      "API 地址  " + url,
-      "协议      Responses",
-      "模型      " + model,
-      "认证      API Key（填入客户密钥）",
-      "WebSocket 关闭",
-    ].join("\n"),
-    "Python SDK": [
-      "from openai import OpenAI",
-      "",
-      'client = OpenAI(base_url="' + url + '", max_retries=0)',
-      "response = client.responses.create(",
-      '    model="' + model + '", input="Hello"',
-      ")",
-      "print(response.output_text)",
-    ].join("\n"),
-    curl: [
-      "curl " +
-        url +
-        '/models -H "Authorization: Bearer $OPENAI_API_KEY"\n\n' +
-        "curl -N " +
-        url +
-        "/responses",
-      '-H "Authorization: Bearer $OPENAI_API_KEY"',
-      '-H "Content-Type: application/json"',
-      "-d '" + JSON.stringify({ model, input: "Hello", stream: true }) + "'",
-    ].join(" "),
-  };
-  return snippets[tab];
-}
-
-const icons = {
-  Codex: SquareTerminal,
-  "CC Switch": Workflow,
-  "Python SDK": Braces,
-  curl: CodeXml,
-};
-
-/** 只接受最新公开目录中的型号，防止把分享链接中的任意参数插入可执行的命令。
- * 指定的模型下架时保留占位符，让用户重新选择，不默默换成另一款计费模型。
- */
-function useGuideModel(info?: PublicInfo, share = false) {
-  const [requested, setRequested] = useState("");
-  useEffect(() => {
-    if (share)
-      setRequested(new URLSearchParams(location.search).get("model") || "");
-  }, [share]);
-  const models = info?.prices.map((p) => String(p.model)) ?? [];
-  const selected = requested ? models.find((m) => m === requested) : models[0];
-  const suffix =
-    requested && selected ? "?model=" + encodeURIComponent(selected) : "";
-  const picker = models.length ? (
-    <label className="guideModel">
-      示例模型
-      <select
-        value={selected || ""}
-        onChange={(e) => {
-          setRequested(e.target.value);
-          if (share) {
-            const url = new URL(location.href);
-            url.searchParams.set("model", e.target.value);
-            history.replaceState(history.state, "", url);
-          }
-        }}
-      >
-        {!selected && (
-          <option value="" disabled>
-            原模型未开放，请重新选择
-          </option>
-        )}
-        {models.map((model) => (
-          <option key={model}>{model}</option>
-        ))}
-      </select>
-    </label>
-  ) : null;
-  return { selected, picker, suffix };
-}
-
-/** 复制与展示共用同一字符串。无脚本时保留可读、可选的示例。 */
-function Snippet({ text, name }: { text: string; name: GuideName }) {
-  return (
-    <div className="code">
-      <div className="codeHeader">
-        <Terminal size={16} />
-        {name === "Codex" ? "~/.codex/config.toml" : name}
-        <CopyControl key={text} text={text} label="复制示例" />
-      </div>
-      <pre>
-        <code>{text}</code>
-      </pre>
-    </div>
-  );
-}
-
-/** 控制台内保留原位切换，公开教程使用真实链接，让每个客户端都有可分享的地址。 */
-export function Guide({ info }: { info: PublicInfo }) {
-  const [active, setActive] = useState<GuideName>("Codex");
-  const { selected, picker, suffix } = useGuideModel(info);
-  const guide = guides.find((x) => x.name === active)!;
-  return (
-    <section id="guide">
-      <h2>接入指南</h2>
-      <p>
-        请先将客户密钥设置为本机环境变量 <code>OPENAI_API_KEY</code>。
-      </p>
-      {picker}
-      <div
-        className="clientNav"
-        role="group"
-        aria-label="客户端"
-        style={{ "--client": guides.indexOf(guide) } as React.CSSProperties}
-      >
-        {guides.map((item) => (
-          <button
-            key={item.name}
-            aria-pressed={active === item.name}
-            onClick={() => setActive(item.name)}
-          >
-            {item.name}
-          </button>
-        ))}
-      </div>
-      {/* 保留按钮和焦点，只重建选中的示例，避免切换时沿用旧客户端的复制提示。 */}
-      <div className="guideExample" key={active}>
-        <p>{guide.setup}</p>
-        <Snippet
-          name={active}
-          text={example(active, location.origin, selected)}
-        />
-        <p className="note">
-          真实测试会消耗余额。<a href={guide.path + suffix}>查看完整教程 →</a>
-        </p>
-      </div>
-    </section>
-  );
+/** 只有三个预先声明的协议会形成试调链接，教程和线上请求共用固定端点。 */
+function clientProtocol(name: GuideName): Protocol {
+  return name === "Claude Code"
+    ? "messages"
+    : name === "OpenCode"
+      ? "chat"
+      : "responses";
 }
 
 /** 使用固定的目录顺序，在独立的静态教程间也能识别当前客户端。窄屏下目录排列到正文上方。 */
@@ -312,10 +217,10 @@ function GuidePage({
   origin: string;
 }) {
   const current = guides.find((item) => item.path === path);
-  const { selected, picker, suffix } = useGuideModel(info, true);
+  const { selected, picker, suffix, limit } = useGuideModel(info, true);
   const links = [
     { path: "/guide/", name: "快速开始", icon: Zap },
-    ...guides.map((item) => ({ ...item, icon: icons[item.name] })),
+    ...guides.map((item) => ({ ...item, icon: guideIcons[item.name] })),
   ];
   return (
     <main className="site docs">
@@ -353,13 +258,16 @@ function GuidePage({
               {current.name}
             </div>
             <h1>{pages[path].title}</h1>
-            <p>{current.blurb}</p>
+            <p>
+              {current.blurb}{" "}
+              <code>POST {protocols[clientProtocol(current.name)].path}</code>
+            </p>
             <h2>1. 准备密钥和模型</h2>
             <p>
               在 <a href="/app/#keys">控制台</a> 创建 API 密钥。
               {current.name !== "CC Switch" && (
                 <>
-                  把它设置为本机环境变量 <code>OPENAI_API_KEY</code>。
+                  把它设置为本机环境变量 <code>TRANSFERSTATION_API_KEY</code>。
                 </>
               )}
               请从 <a href="/prices/">模型价格</a>{" "}
@@ -370,9 +278,11 @@ function GuidePage({
             <h2>2. 配置 {current.name}</h2>
             <p>{current.setup}</p>
             {picker}
-            <Snippet
+            <ClientExample
               name={current.name}
-              text={example(current.name, origin, selected)}
+              origin={origin}
+              selected={selected}
+              limit={limit}
             />
             <h2>3. 验证调用</h2>
             <p>{current.check}</p>
@@ -383,7 +293,12 @@ function GuidePage({
             {selected && (
               <a
                 className="action"
-                href={"/app/#playground?model=" + encodeURIComponent(selected)}
+                href={
+                  "/app/#playground?model=" +
+                  encodeURIComponent(selected) +
+                  "&protocol=" +
+                  clientProtocol(current.name)
+                }
               >
                 在线试调 <ArrowRight size={16} />
               </a>
@@ -414,7 +329,9 @@ function GuidePage({
             </ol>
             <h2>可用接口</h2>
             <p>
-              请求头使用 <code>Authorization: Bearer $OPENAI_API_KEY</code>。
+              使用 <code>Authorization: Bearer $TRANSFERSTATION_API_KEY</code>
+              。Messages 和模型目录也可单独使用 <code>x-api-key</code>
+              ，请勿同时提交两种凭据。
             </p>
             <dl className="endpoints">
               <div>
@@ -426,10 +343,21 @@ function GuidePage({
                 <dd>普通响应、流式输出和本地工具调用</dd>
               </div>
               <div>
+                <dt>POST /v1/messages</dt>
+                <dd>Claude Code、Anthropic SDK</dd>
+              </div>
+              <div>
+                <dt>POST /v1/chat/completions</dt>
+                <dd>OpenCode 与 OpenAI 兼容客户端</dd>
+              </div>
+              <div>
                 <dt>POST /v1/responses/compact</dt>
                 <dd>远程压缩，仅支持标有 Compact 的模型</dd>
               </div>
             </dl>
+            <p>
+              三种入口都可使用文本、流式输出和本地函数工具。续聊编号、签名思考等专有状态需要相应原生线路。无法完整转换的请求会在预扣前拒绝。
+            </p>
           </article>
         )}
       </div>
@@ -470,6 +398,7 @@ function Pricing({ info, failed }: { info?: PublicInfo; failed: boolean }) {
 
 const nav = [
   ["/", "首页"],
+  ["/models/", "模型广场"],
   ["/prices/", "模型价格"],
   ["/guide/", "接入指南"],
 ] as const;
@@ -480,15 +409,37 @@ const services: Record<string, string> = {
   unlisted: "模型暂未开放",
 };
 
-/** 静态 HTML 与首次浏览器渲染共用页面。当接口离线时保留导航与教程，后台数据只在挂载后获取。 */
+/** 浏览器在等待广场脚本前并行读取目录和登录状态。立刻接住网络错误，避免脚本较慢时遗漏拒绝。
+ * 只有广场需要商家零售价和本地线路状态。登录查询结果只保留布尔值，不传递用户资料。
+ */
+export function preparePublic(path: PublicPath) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const catalog = api<PublicInfo>(
+    path === "/models/" ? "public?showcase=1" : "public",
+    undefined,
+    signal,
+  ).catch(() => undefined);
+  const logged = api("me", undefined, signal).then(
+    () => true,
+    () => false,
+  );
+  return { controller, catalog, logged };
+}
+
+/** 静态 HTML 和浏览器首次渲染都不包含实时报价。挂载后接收本次页面请求，卸载后丢弃迟到的结果。 */
 export function PublicSite({
   path,
   site,
   origin,
+  request,
+  Showcase,
 }: {
   path: PublicPath;
   site: string;
   origin: string;
+  request?: ReturnType<typeof preparePublic>;
+  Showcase?: typeof import("./showcase").Showcase;
 }) {
   const [info, setInfo] = useState<PublicInfo>();
   const [logged, setLogged] = useState(false),
@@ -496,21 +447,20 @@ export function PublicSite({
   const { dark, flip } = useTheme();
   const [base, setBase] = useState(origin);
   useEffect(() => {
-    const controller = new AbortController();
+    if (!request) return;
+    const { controller, catalog, logged } = request;
     setBase(location.origin);
-    api<PublicInfo>("public", undefined, controller.signal)
-      .then((pub) => {
-        setInfo(pub);
-        document.title = pages[path].title + " | " + pub.settings.site;
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setFailed(true);
-      });
-    api("me", undefined, controller.signal)
-      .then(() => setLogged(true))
-      .catch(() => setLogged(false));
+    catalog.then((pub) => {
+      if (controller.signal.aborted) return;
+      if (!pub) return setFailed(true);
+      setInfo(pub);
+      document.title = pages[path].title + " | " + pub.settings.site;
+    });
+    logged.then((active) => {
+      if (!controller.signal.aborted) setLogged(active);
+    });
     return () => controller.abort();
-  }, [path]);
+  }, [path, request]);
   return (
     <div className="publicSite">
       <header className="header">
@@ -559,7 +509,25 @@ export function PublicSite({
         </div>
       </header>
       {path === "/" ? (
-        <Home info={info} logged={logged} origin={base} />
+        <Home info={info} logged={logged} origin={base} failed={failed} />
+      ) : path === "/models/" ? (
+        <main className="site modelMarket">
+          {Showcase ? (
+            <Showcase info={info} failed={failed} />
+          ) : (
+            <section className="subpage">
+              <h1>模型广场</h1>
+              <p role="alert">未能加载模型广场，请检查网络后重试。</p>
+              <button
+                className="action"
+                type="button"
+                onClick={() => location.reload()}
+              >
+                重新加载
+              </button>
+            </section>
+          )}
+        </main>
       ) : path === "/terms/" ? (
         <Terms info={info} />
       ) : path === "/prices/" ? (

@@ -1,4 +1,4 @@
-// 商家内调度只在已批准的 Responses 线路中选择。主备、权重与会话隔离在本服务完成。
+// 商家内调度只在已批准且协议兼容的线路中选择。主备、权重与会话隔离在本服务完成。
 // 这里最多查询只读目录，不构造推理 POST。选中后还必须在预扣事务内复核线路版本。
 package station
 
@@ -9,12 +9,15 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"transferstation/internal/wire"
 )
 
 const standardPool = "station"
 
 // routePools 在一次目录或选路请求内共享同一份配置。即使直连池全部停用，也不能回落旧工作空间。
 type routePools struct {
+	plan   *transferPlan
 	groups map[string][]upstreamRoute
 	states map[string]routeState
 }
@@ -45,7 +48,7 @@ func (s *Server) loadPools(ctx context.Context) (routePools, error) {
 	}
 	legacy := func(id, key string) {
 		if key != "" && len(pools.groups[id]) == 0 {
-			pools.groups[id] = []upstreamRoute{{Provider: id, Key: key, Origin: s.router, Host: s.host, Active: true, Compact: true, Weight: 1}}
+			pools.groups[id] = []upstreamRoute{{Protocol: wire.Responses, Provider: id, Key: key, Origin: s.router, Host: s.host, Active: true, Compact: true, Weight: 1}}
 		}
 	}
 	legacy(standardPool, s.key)
@@ -92,11 +95,16 @@ func (p routePools) candidates(provider, model string, compact bool, bound *rout
 	list := p.groups[poolName(provider)]
 	var eligible []upstreamRoute
 	state := "missing"
+	incompatible := false
 	if len(list) == 0 {
 		return nil, "unavailable"
 	}
 	for _, r := range list {
 		if bound != nil && (r.ID != bound.id || r.Generation != bound.generation) || !r.supports(model, compact) {
+			continue
+		}
+		if !p.plan.supports(r.Protocol) {
+			incompatible = true
 			continue
 		}
 		if state == "missing" {
@@ -109,6 +117,9 @@ func (p routePools) candidates(provider, model string, compact bool, bound *rout
 		if !p.cooling(r) {
 			state = "available"
 		}
+	}
+	if state == "missing" && incompatible {
+		state = "protocol"
 	}
 	return eligible, state
 }
@@ -197,7 +208,24 @@ func (s *Server) chooseRoute(ctx context.Context, pools routePools, provider, mo
 		return upstreamRoute{}, false, state
 	}
 	issue := "missing"
-	for i, r := range weightedOrder(candidates, seed) {
+	order := weightedOrder(candidates, seed)
+	// 运营主备顺序优先。同一级先使用原生能力，各组内部保留按会话权重抽取的顺序。
+	if pools.plan != nil {
+		source := pools.plan.source
+		slices.SortStableFunc(order, func(a, b upstreamRoute) int {
+			if a.Priority != b.Priority {
+				return a.Priority - b.Priority
+			}
+			if a.Protocol == source && b.Protocol != source {
+				return -1
+			}
+			if b.Protocol == source && a.Protocol != source {
+				return 1
+			}
+			return 0
+		})
+	}
+	for i, r := range order {
 		if ctx.Err() != nil {
 			return upstreamRoute{}, false, "error"
 		}
@@ -224,13 +252,14 @@ func (s *Server) chooseRoute(ctx context.Context, pools routePools, provider, mo
 }
 
 // standardRoute 保持平台计费模式独立。没有平台授权时不能借用任何已订阅商家的线路。
-func (s *Server) standardRoute(ctx context.Context, model string, compact bool, bound *routeBinding, seed string) (routeDecision, error) {
+func (s *Server) standardRoute(ctx context.Context, model string, compact bool, bound *routeBinding, seed string, plan *transferPlan) (routeDecision, error) {
 	pools, err := s.loadPools(ctx)
 	if err != nil {
 		return routeDecision{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
+	pools.plan = plan
 	r, switched, issue := s.chooseRoute(ctx, pools, "", model, compact, bound, seed, false)
 	if issue != "" {
 		if bound != nil {
@@ -251,6 +280,8 @@ func (s *Server) standardRoute(ctx context.Context, model string, compact bool, 
 // routeUnavailable 不暴露源、凭据、内部线路号或服务端返回的错误正文。
 func routeUnavailable(issue string) error {
 	switch issue {
+	case "protocol":
+		return fail(400, "可用线路无法完整保留请求中的协议能力，请调整参数或改用原生协议")
 	case "missing":
 		return fail(404, "没有支持该模型与能力的可用线路")
 	case "unavailable":

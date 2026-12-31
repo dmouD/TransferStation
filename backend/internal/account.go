@@ -18,6 +18,10 @@ func (s *Server) public(c *gin.Context) error {
 	if err != nil {
 		return err
 	}
+	// 只有独立模型广场需要公开商家报价。首页、控制台和教程沿用轻量目录，避免重复下载报价。
+	if c.Query("showcase") == "1" {
+		return s.showcase(c, settings[0])
+	}
 	prices, err := s.rows(c, "SELECT DISTINCT ON(p.model) p.model,input,cached,output,context_limit,output_limit,compact FROM model_prices p JOIN models m USING(model) JOIN channel_models cm USING(model) JOIN channels ch ON ch.id=cm.channel WHERE p.provider IS NULL AND m.active AND ch.active ORDER BY p.model,p.id DESC")
 	if err != nil {
 		return err

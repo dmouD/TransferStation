@@ -13,10 +13,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// TestUpgradeKeyModels 覆盖空库、002、003 和已启用商家比价的 004。重启不能重置
+// TestUpgradeKeyModels 覆盖空库、002、003 、商家比价的 004 和已登记独立授权的 006。重启不能重置
 // 旧密钥权限、在途冻结与前序响应归属，也不能把授权自动导入独立线路表。
 func TestUpgradeKeyModels(t *testing.T) {
-	for _, version := range []string{"empty", "002", "003", "004"} {
+	for _, version := range []string{"empty", "002", "003", "004", "006"} {
 		t.Run(version, func(t *testing.T) { upgradeExisting(t, version) })
 	}
 }
@@ -69,6 +69,13 @@ func upgradeExisting(t *testing.T, version string) {
 			t.Fatal(err)
 		}
 		check("全部迁移各执行一次", "SELECT array_agg(version ORDER BY version)=$1 FROM schema_migrations", versions)
+		if version == "006" {
+			check("006 的模拟密文不变，旧线路和历史请求仍使用 Responses", `SELECT
+ (SELECT count(*)=1 FROM upstream_routes) AND EXISTS(SELECT FROM upstream_routes
+ WHERE id='primary' AND protocol='responses' AND active AND compact AND generation=2 AND revision=3
+ AND key_ciphertext=repeat('x',40)::bytea) AND NOT EXISTS(SELECT FROM requests WHERE upstream_protocol<>'responses')`)
+			return
+		}
 		check("独立线路及健康表未自动填入配置", "SELECT NOT EXISTS(SELECT FROM upstream_routes) AND NOT EXISTS(SELECT FROM route_health)")
 	}
 	if version == "empty" {
@@ -83,11 +90,14 @@ func upgradeExisting(t *testing.T, version string) {
 	}
 	exec("CREATE TABLE schema_migrations(version text PRIMARY KEY)")
 	before := []string{"001_base.sql", "002_reconciliation.sql"}
-	if version == "003" || version == "004" {
+	if version >= "003" {
 		before = append(before, "003_key_models.sql")
 	}
-	if version == "004" {
+	if version >= "004" {
 		before = append(before, "004_provider_market.sql")
+	}
+	if version == "006" {
+		before = append(before, "005_upstream_routes.sql", "006_routing.sql")
 	}
 	for _, v := range before {
 		data, err := files.ReadFile(v)
@@ -111,11 +121,11 @@ func upgradeExisting(t *testing.T, version string) {
  INSERT INTO billing_reservations VALUES('prior',50);
  INSERT INTO response_bindings(digest,uid,model) VALUES('before',1,'demo')`)
 	initial := []string{}
-	if version == "003" || version == "004" {
+	if version >= "003" {
 		initial = []string{"demo"}
 		exec("UPDATE api_keys SET allowed_models=ARRAY['demo'] WHERE id=1")
 	}
-	if version == "004" {
+	if version >= "004" {
 		// 比价密钥已有一笔成功扣款 45 微元，历史 HTTP 200 不应被补录成新路由的成功样本。
 		// 下一笔按商家旧报价预留 75 微元。上游尚未返回时运营发布新价，迁移期间
 		// 原始预扣和响应仍属于 north 的环境授权，不能被改成新报价或其他独立线路。
@@ -138,6 +148,11 @@ func upgradeExisting(t *testing.T, version string) {
  INSERT INTO model_prices(provider,model,input,cached,output,buy_input,buy_cached,buy_output,currency,fx,context_limit,output_limit,compact)
  VALUES('north','demo',40000,10000,150000,0,0,0,'CNY',1000000,2000,100,true)`)
 	}
+	if version == "006" {
+		// 验证迁移只标注已有协议，不需要获得解密主密钥，也不能替运营重置原来的启停和版本。
+		exec(`INSERT INTO upstream_routes(id,provider,origin,key_ciphertext,key_digest,priority,weight,active,compact,generation,revision)
+ VALUES('primary','station','https://example.test',repeat('x',40)::bytea,repeat('1',64),1,1,true,true,2,3)`)
+	}
 	// 初次升级不替客户开启新策略，随后保存的显式设置也不能因服务重启丢失。
 	routing := "{}"
 	for pass := range 2 {
@@ -145,7 +160,7 @@ func upgradeExisting(t *testing.T, version string) {
 		check("标准密钥、模型范围、旧价预留和原会话", `SELECT allowed_models=$1 AND id=1 AND uid=1 AND active AND NOT deleted
   AND NOT market AND quota=1000 AND spent=100 AND held=50 AND digest='fake' AND routing='{}' AND routing_revision=0
   AND EXISTS(SELECT FROM requests r JOIN billing_reservations b ON b.request_id=r.id
-  JOIN current_prices p ON p.id=r.price_id WHERE r.id='prior' AND r.state='pending' AND p.provider IS NULL AND p.offered AND b.amount=50)
+  JOIN current_prices p ON p.id=r.price_id WHERE r.id='prior' AND r.state='pending' AND p.provider IS NULL AND p.offered AND b.amount=50 AND b.output_limit IS NULL)
   AND EXISTS(SELECT FROM response_bindings WHERE digest='before' AND uid=1 AND provider IS NULL)
  FROM api_keys WHERE name='existing'`, initial)
 		check("原绑定保持环境授权，未补造历史质量样本或调度记录", `SELECT NOT EXISTS(SELECT FROM requests WHERE
@@ -155,7 +170,7 @@ func upgradeExisting(t *testing.T, version string) {
  AND held=(SELECT sum(held) FROM api_keys WHERE uid=1)
  AND held=(SELECT sum(amount) FROM billing_reservations b JOIN requests r ON r.id=b.request_id WHERE state IN ('pending','review'))
  AND held=(SELECT held FROM wallet_transactions WHERE uid=1 ORDER BY id DESC LIMIT 1) FROM wallets WHERE uid=1`)
-		if version == "004" {
+		if version >= "004" {
 			check("比价密钥额度、模型范围与策略版本", `SELECT uid=1 AND id=2 AND active AND NOT deleted AND market
  AND quota=2500 AND spent=45 AND held=75 AND digest='fake-market' AND allowed_models=ARRAY['demo']
  AND routing=$1::jsonb AND routing_revision=$2 FROM api_keys WHERE name='comparison'`, routing, pass)
@@ -171,7 +186,7 @@ func upgradeExisting(t *testing.T, version string) {
 		if pass == 0 {
 			initial = []string{"demo"}
 			exec("UPDATE api_keys SET allowed_models=ARRAY['demo'] WHERE id=1")
-			if version == "004" {
+			if version >= "004" {
 				routing = `{"strategy":"priority","providers":["north"],"fallback":false,"max_reserve":100,"rules":[]}`
 				exec("UPDATE api_keys SET routing=$1::jsonb,routing_revision=1 WHERE id=2", routing)
 			}

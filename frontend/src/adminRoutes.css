@@ -89,6 +89,11 @@
 .routeIdentity .routeLive {
   color: var(--safe);
 }
+.routeIdentity .routeProtocolName {
+  background: var(--tint);
+  color: var(--accent);
+  font-weight: 500;
+}
 .routePool .routeCooling {
   color: var(--warning);
 }
@@ -168,12 +173,30 @@
 .routeWide {
   grid-column: 1/-1;
 }
+.routeProtocolHint {
+  display: grid;
+  gap: 3px;
+  margin-top: -4px;
+  padding: 9px 12px;
+  color: var(--sub);
+  background: var(--panel);
+  border-radius: var(--control-radius);
+  font-size: 13px;
+}
+.routeProtocolHint code {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
 .routeChecks {
   gap: 8px 22px;
 }
 .routeChecks label {
   min-height: 32px;
   cursor: pointer;
+}
+.routeChecks label:has(input:disabled) {
+  cursor: not-allowed;
+  color: var(--sub);
 }
 .routeChecks input {
   accent-color: var(--accent);

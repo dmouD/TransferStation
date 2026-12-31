@@ -84,7 +84,7 @@ func (q quality) fields() gin.H {
 
 type signalKey struct{ provider, model, endpoint string }
 
-// marketQuality 聚合同一商家、同一公开型号、同一 Responses 接口的调用。
+// marketQuality 聚合同一商家、同一公开型号、同一客户入口协议的调用。
 // 不把 Compact 与普通推理混在一起。没有样本时按零值处理，无需执行额外上游请求。
 func (s *Server) marketQuality(ctx context.Context, model, endpoint string) (map[signalKey]quality, error) {
 	rows, err := s.db.Query(ctx, `SELECT p.provider,r.model,r.endpoint,`+qualityCols+`

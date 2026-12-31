@@ -63,7 +63,8 @@ const labels: Record<string, string> = {
   deleted: "已删除",
   price_id: "价格版本",
   multiplier: "倍率万分比",
-  endpoint: "端点",
+  endpoint: "请求端点",
+  upstream_protocol: "上游协议",
   upstream_id: "上游请求编号",
   cost: "估算成本",
   frozen: "预留金额",
@@ -416,6 +417,7 @@ const adminRequestColumns = [
   "key_id",
   "upstream_id",
   "endpoint",
+  "upstream_protocol",
   "route_generation",
   "route_revision",
   "price_id",
@@ -560,6 +562,7 @@ export function Records({
     const counted = row.state === "settled";
     const lines = [
       ["模型", row.model],
+      ...(row.endpoint ? [["请求端点", row.endpoint]] : []),
       ["商家", row.provider || "平台标准价"],
       ["路由策略", strategyText(row.route_strategy)],
       ["选择原因", reasonText(row.route_reason)],

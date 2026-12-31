@@ -1,11 +1,17 @@
 /** 商家报价与路由策略共用预览。用户可免费核对可用目录或试算特定用量下的费用。 */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button, Switch } from "antd";
 import { Calculator, Check, KeyRound, ListChecks } from "lucide-react";
 import { api, money } from "./api";
 import { EstimateBox, useEstimator } from "./estimator";
 import { createKey } from "./forms";
-import { subscriptionAction, type Edit, type MarketData } from "./merchant";
+import {
+  subscriptionAction,
+  type Edit,
+  type MarketData,
+  type OfferEndpoint,
+} from "./merchant";
+import { protocolFor, protocols, type Protocol } from "./protocols";
 import {
   defaultRouting,
   draftRouting,
@@ -36,7 +42,7 @@ function useOfferCheck(
   data: MarketData,
   model: string,
   output: number,
-  compact: boolean,
+  endpoint: OfferEndpoint,
   routing?: Routing,
 ) {
   const [checked, setChecked] = useState<{
@@ -45,13 +51,14 @@ function useOfferCheck(
     pending?: boolean;
   }>({});
   const ref = useRef<AbortController | null>(null);
-  useEffect(() => {
+  // 在下一次绘制前撤销旧接口的核对标记和请求，避免切换协议后沿用旧商家或延迟返回的旧金额。
+  useLayoutEffect(() => {
     setChecked({});
     return () => {
       ref.current?.abort();
       ref.current = null;
     };
-  }, [data, model, output, compact, routing]);
+  }, [data, model, output, endpoint, routing]);
   async function verify() {
     if (ref.current || !routing) return;
     const ctrl = new AbortController();
@@ -63,7 +70,12 @@ function useOfferCheck(
         {
           model,
           output,
-          compact,
+          compact: endpoint === "compact",
+          // 旧版参数默认 Responses。Compact 只改变该协议的路径，不作为独立协议发给服务端。
+          protocol:
+            endpoint === "compact" || endpoint === "responses"
+              ? undefined
+              : endpoint,
           routing: defaultRouting(routing) ? undefined : routing,
         },
         ctrl.signal,
@@ -97,18 +109,26 @@ function useOfferCheck(
 export function Comparison({
   data,
   model,
+  initialProtocol,
   choose,
   picker,
   edit,
 }: {
   data: MarketData;
   model: string;
+  initialProtocol: Protocol;
   choose: (model: string) => void;
   picker: React.RefObject<HTMLSelectElement | null>;
   edit: Edit;
 }) {
   const [limit, setLimit] = useState("");
-  const [compact, setCompact] = useState(false);
+  // 首次进入与浏览器前进、后退由工作区按完整路由重新挂载。页内切换只改预览，保留策略草稿。
+  const [endpoint, setEndpoint] = useState<OfferEndpoint>(initialProtocol);
+  const compact = endpoint === "compact";
+  const protocol = compact ? "responses" : endpoint;
+  const interfaceName = compact
+    ? "Responses Compact"
+    : protocols[protocol].label;
   const [simulate, setSimulate] = useState(false);
   const [draft, setDraft] = useState(() => draftRouting());
   const scoped = useMemo(
@@ -124,9 +144,9 @@ export function Comparison({
   );
   const estimator = useEstimator();
   // 切换型号后重置请求上限与能力过滤，保留试算用量和选择框的键盘焦点。
-  useEffect(() => {
+  useLayoutEffect(() => {
     setLimit("");
-    setCompact(false);
+    setEndpoint((current) => (current === "compact" ? "responses" : current));
   }, [model]);
   const merchants = new Map(data.providers.map((v) => [v.id, v]));
   const choices = Array.from(new Set(data.offers.map((row) => row.model)));
@@ -142,7 +162,7 @@ export function Comparison({
     policy.routing ?? readRouting(null),
     model,
     valid ? requested : 0,
-    compact,
+    endpoint,
   ).map((item) => ({
     ...item,
     v: merchants.get(item.p.provider)!,
@@ -157,7 +177,7 @@ export function Comparison({
     data,
     model,
     requested,
-    compact,
+    endpoint,
     policy.routing,
   );
   const subscribed = ranked.filter((item) => item.v.subscribed);
@@ -192,6 +212,7 @@ export function Comparison({
   );
   /** 先解释客户可自行调整的输入，再区分没有报价、明确缺少能力与线路暂不可用。 */
   function noOfferMessage() {
+    if (!model) return "该模型暂无商家报价，请重新选择";
     if (!valid) return `请输入 1 至 ${max} 的整数`;
     if (policy.error) return "请先完善路由规则";
     if (!ranked.length) return "暂无可用报价";
@@ -207,7 +228,7 @@ export function Comparison({
       <div className="marketTitle">
         <div>
           <h3>跨商家报价与路由</h3>
-          <p>先选模型和路由策略，再核对商家。实际费用取决于用量和缓存命中。</p>
+          <p>按模型和入口协议核对商家。密钥的路由规则对各协议生效。</p>
         </div>
         <div className="compareActions">
           <Button
@@ -235,21 +256,23 @@ export function Comparison({
           </Button>
         </div>
       </div>
-      <RoutingEditor
-        value={scoped}
-        providers={data.providers}
-        models={[model]}
-        error={policy.error}
-        onChange={(change) =>
-          setDraft({
-            ...change,
-            rules: [
-              ...draft.rules.filter((rule) => rule.model !== model),
-              ...change.rules,
-            ],
-          })
-        }
-      />
+      {model && (
+        <RoutingEditor
+          value={scoped}
+          providers={data.providers}
+          models={[model]}
+          error={policy.error}
+          onChange={(change) =>
+            setDraft({
+              ...change,
+              rules: [
+                ...draft.rules.filter((rule) => rule.model !== model),
+                ...change.rules,
+              ],
+            })
+          }
+        />
+      )}
       <div className="comparisonControls">
         <label>
           模型
@@ -258,9 +281,27 @@ export function Comparison({
             value={model}
             onChange={(e) => choose(e.target.value)}
           >
+            {!model && (
+              <option disabled value="">
+                请选择在售模型
+              </option>
+            )}
             {choices.map((id) => (
               <option key={id} value={id}>
                 {id}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          入口协议
+          <select
+            value={protocol}
+            onChange={(e) => setEndpoint(protocolFor(e.target.value))}
+          >
+            {Object.entries(protocols).map(([id, { label }]) => (
+              <option key={id} value={id}>
+                {label}
               </option>
             ))}
           </select>
@@ -272,10 +313,10 @@ export function Comparison({
             min={1}
             max={max}
             step={1}
-            aria-invalid={!valid}
+            aria-invalid={!!model && !valid}
             value={compact ? max : limit}
-            placeholder={String(max)}
-            disabled={compact}
+            placeholder={model ? String(max) : "—"}
+            disabled={compact || !model}
             onChange={(e) => setLimit(e.target.value)}
           />
         </label>
@@ -284,9 +325,14 @@ export function Comparison({
             size="small"
             aria-label="仅比较 Compact"
             checked={compact}
-            onChange={setCompact}
+            disabled={!model || protocol !== "responses"}
+            onChange={(enabled) =>
+              setEndpoint(enabled ? "compact" : "responses")
+            }
           />
-          Compact
+          <span>
+            Compact{protocol !== "responses" && <small>仅 Responses</small>}
+          </span>
         </label>
         <div className="winner" aria-live="polite">
           <small>
@@ -313,7 +359,8 @@ export function Comparison({
       )}
       {checked.offer && (
         <p className="compareNotice checked" role="status">
-          已按{strategyText(checked.offer.strategy || policy.routing?.strategy)}
+          {interfaceName} 已按
+          {strategyText(checked.offer.strategy || policy.routing?.strategy)}
           核对商家目录，未发送推理或扣费。实际调用会重新选路并核对权限和额度。
           {!!skipped.size && (
             <span className="routeSkips">
@@ -455,13 +502,16 @@ export function Comparison({
           </table>
         </div>
       )}
-      <p className="note">
-        单价为元 / 百万 Token。预留按{" "}
-        {offers[0]?.context_limit.toLocaleString("zh-CN")} 个未缓存输入 Token
-        和最大输出计算，留空按 {max.toLocaleString("zh-CN")}{" "}
-        个输出计算。质量展示本接口的成功率和整次响应耗时中位数，未上报时显示「—」。
-        可调度仅表示有启用且未冷却的线路。正式调用会重新核对目录和报价，续聊沿用原商家和原线路。
-      </p>
+      {!!ranked.length && (
+        <p className="note">
+          单价为元 / 百万 Token。预留按{" "}
+          {offers[0]?.context_limit.toLocaleString("zh-CN")} 个未缓存输入 Token
+          和最大输出计算，留空按 {max.toLocaleString("zh-CN")}{" "}
+          个输出计算。质量展示 {interfaceName}{" "}
+          的成功率和整次响应耗时中位数，未上报时显示「—」。
+          可调度仅表示有启用且未冷却的线路。正式调用会重新核对目录和报价，续聊沿用原商家和原线路。
+        </p>
+      )}
     </section>
   );
 }

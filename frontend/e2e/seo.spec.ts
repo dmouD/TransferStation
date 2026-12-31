@@ -4,9 +4,12 @@ import { expect, test } from "@playwright/test";
 // 独立列出对外承诺的地址，防止误删页面时站点地图和实现一起缩减却仍通过测试。
 const paths = [
   "/",
+  "/models/",
   "/prices/",
   "/guide/",
   "/guide/codex/",
+  "/guide/claude-code/",
+  "/guide/opencode/",
   "/guide/cc-switch/",
   "/guide/python/",
   "/guide/curl/",
@@ -55,8 +58,23 @@ test.describe("无脚本抓取", () => {
         await page.locator('script[type="application/ld+json"]').innerText(),
       );
       expect(schema).toMatchObject({ url, name: title, description });
+      if (path === "/models/") {
+        expect(schema["@type"]).toBe("CollectionPage");
+        await expect(page.locator("main.modelMarket h1")).toContainText(
+          "模型广场",
+        );
+        await expect(
+          page
+            .getByRole("navigation", { name: "主导航" })
+            .locator("[aria-current=page]"),
+        ).toHaveAttribute("href", "/models/");
+      }
       if (path.startsWith("/guide/") && path !== "/guide/") {
-        await expect(page.locator("pre")).toContainText(baseURL + "/v1");
+        await expect(page.locator("pre")).toContainText(
+          path === "/guide/claude-code/"
+            ? `ANTHROPIC_BASE_URL="${baseURL}"`
+            : baseURL + "/v1",
+        );
         expect(schema["@type"]).toBe("TechArticle");
         expect(
           schema.mainEntityOfPage.breadcrumb.itemListElement.map(
@@ -69,11 +87,20 @@ test.describe("无脚本抓取", () => {
     expect(descriptions.size).toBe(paths.length);
   });
 
-  test("首页只保留入口，指南及教程可以通过普通链接到达", async ({ page }) => {
+  test("首页不内嵌广场，独立广场、指南及教程均可通过普通链接到达", async ({
+    page,
+  }) => {
     await page.goto("/");
     await expect(
-      page.locator("main table, main pre, main #prices, main #guide"),
+      page.locator(
+        "main table, main pre, main #prices, main #guide, main #showcase",
+      ),
     ).toHaveCount(0);
+    const browse = page.getByRole("link", { name: "浏览全部模型" });
+    await expect(browse).toHaveAttribute("href", "/models/");
+    await browse.click();
+    await expect(page).toHaveURL(/\/models\/$/);
+    await expect(page.locator("main h1")).toContainText("模型广场");
     await page
       .locator("header")
       .getByRole("link", { name: "接入指南" })
@@ -118,6 +145,12 @@ test("站点地图只收录公开页面，账户页明确禁止索引，未知�
   expect((await request.get("/guide/missing/")).status()).toBe(404);
   await page.goto("/guide/python?from=test");
   await expect(page).toHaveURL(baseURL + "/guide/python/?from=test");
+  await page.goto("/models?model=team%2Fdemo");
+  await expect(page).toHaveURL(baseURL + "/models/?model=team%2Fdemo");
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+    "href",
+    baseURL + "/models/",
+  );
 });
 
 test("旧书签可用，窄屏能用键盘切换页面并保留主题", async ({
@@ -143,6 +176,94 @@ test("旧书签可用，窄屏能用键盘切换页面并保留主题", async ({
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
   expect(errors).toEqual([]);
+});
+
+test("首页仅预览三款标准价，键盘打开指定型号后才读取广场报价", async ({
+  page,
+  baseURL,
+}) => {
+  // 同时覆盖最长型号和包含斜杠的型号。首页不显示商家费用，也不能在预览时探测模型接口。
+  const models = ["x".repeat(128), "group/demo-2", "third", "fourth"];
+  const prices = models.map((model) => ({
+    model,
+    input: 1000000,
+    cached: 250000,
+    output: 2000000,
+    context_limit: 20000,
+    output_limit: 2000,
+    compact: false,
+  }));
+  const reads: string[] = [];
+  const calls: string[] = [];
+  await page.route("**/v1/**", (route) => {
+    calls.push(route.request().method());
+    return route.abort();
+  });
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/public*", (route) => {
+    const query = new URL(route.request().url()).search;
+    reads.push(query);
+    return route.fulfill({
+      json: {
+        settings: { site: "TransferStation" },
+        prices: query
+          ? prices.map((price) => ({
+              ...price,
+              available: true,
+              protocols: ["responses", "messages", "chat"],
+            }))
+          : prices,
+        ...(query && { offers: [] }),
+      },
+    });
+  });
+  await page.setViewportSize({ width: 320, height: 760 });
+  await page.goto("/");
+  const preview = page.getByRole("region", { name: "模型预览" });
+  const links = preview.locator("li a");
+  await expect(links).toHaveCount(3);
+  await expect(links).toContainText(models.slice(0, 3));
+  await expect(preview).not.toContainText(models[3]);
+  await expect(links.nth(1)).toContainText("¥1.00");
+  await expect(links.nth(1)).toContainText("¥2.00");
+  await expect(page.getByRole("searchbox")).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    320,
+  );
+  expect(reads).toEqual([""]);
+  const href = "/models/?model=group%2Fdemo-2";
+  await expect(links.nth(1)).toHaveAttribute("href", href);
+  await links.nth(1).press("Enter");
+  await expect(page).toHaveURL(baseURL + href);
+  await expect(page.getByRole("dialog")).toContainText(models[1]);
+  expect(reads).toEqual(["", "?showcase=1"]);
+  expect(calls).toEqual([]);
+});
+
+test("首页目录为空或读取失败时不虚构型号，广场入口仍可用", async ({ page }) => {
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  let failed = false;
+  await page.route("**/api/public*", (route) =>
+    route.fulfill(
+      failed
+        ? { status: 503, json: {} }
+        : { json: { settings: { site: "TransferStation" }, prices: [] } },
+    ),
+  );
+  for (const problem of ["暂未开放模型", "暂时无法读取模型"]) {
+    await page.goto("/");
+    const preview = page.getByRole("region", { name: "模型预览" });
+    await expect(preview.getByRole("status")).toContainText(problem);
+    await expect(preview.locator("li")).toHaveCount(0);
+    await expect(
+      preview.getByRole("link", { name: "浏览全部模型" }),
+    ).toHaveAttribute("href", "/models/");
+    failed = true;
+  }
 });
 
 test("目录服务离线时不展示过期价格，教程和静态计费说明仍可用", async ({

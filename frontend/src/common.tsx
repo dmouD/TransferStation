@@ -1,6 +1,6 @@
 /** 公共 UI。复制按钮只在用户操作时才写剪贴板，敏感值由父组件控制生命周期。 */
 import { useState, type ReactNode } from "react";
-import { App, Button, Input, Modal } from "antd";
+import { App, Button } from "antd";
 import { Check, Copy, Moon, Sun } from "lucide-react";
 
 export { Brand } from "./brand";
@@ -40,32 +40,6 @@ export function CopyButton({ text }: { text: string }) {
       }}
       icon={done ? <Check size={16} /> : <Copy size={16} />}
     />
-  );
-}
-/** 一次性凭证不写入 URL 或 Web Storage。关闭时主动清除父组件中的明文。 */
-export function Secret({ value, clear }: { value: string; clear: () => void }) {
-  return (
-    <Modal
-      className="editorDialog"
-      transitionName=""
-      open={!!value}
-      onCancel={clear}
-      title="请立即保存"
-      destroyOnHidden
-      footer={
-        <Button type="primary" onClick={clear}>
-          我已保存
-        </Button>
-      }
-    >
-      <p>以下内容仅展示一次。关闭后无法再次查看，请妥善保管。</p>
-      <Input.TextArea
-        readOnly
-        autoSize={{ minRows: 2, maxRows: 10 }}
-        value={value}
-      />
-      <CopyButton text={value} />
-    </Modal>
   );
 }
 /** 用于统计卡片，数字采用等宽排列，便于多次刷新后比较。 */

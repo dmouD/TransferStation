@@ -88,11 +88,13 @@ func (s *Server) market(c *gin.Context) error {
 	}
 	for _, offer := range offers {
 		provider, model := offer["provider"].(string), offer["model"].(string)
-		for _, compact := range []bool{false, true} {
-			prefix, path := "", "/v1/responses"
-			if compact {
-				prefix, path = "compact_", path+"/compact"
-			}
+		// 各入口保留独立的样本数、成功率和耗时。新字段带协议前缀，老页面继续读取 Responses。
+		for _, group := range []struct{ prefix, path string }{
+			{"", "/v1/responses"}, {"compact_", "/v1/responses/compact"},
+			{"chat_", "/v1/chat/completions"}, {"messages_", "/v1/messages"},
+		} {
+			prefix, path := group.prefix, group.path
+			compact := prefix == "compact_"
 			metric := metrics[signalKey{provider, model, path}]
 			for key, value := range metric.fields() {
 				offer[prefix+key] = value

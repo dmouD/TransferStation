@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"time"
 
+	"transferstation/internal/wire"
+
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
 )
@@ -66,7 +68,7 @@ func (s *Server) adminRoutes(c *gin.Context) error {
 	rows := make([]gin.H, 0, len(routes))
 	for _, r := range routes {
 		rows = append(rows, gin.H{
-			"id": r.ID, "provider": r.Provider, "origin": r.Origin,
+			"id": r.ID, "provider": r.Provider, "origin": r.Origin, "protocol": r.Protocol,
 			"allowed":  s.routes.allowed[r.Origin],
 			"priority": r.Priority, "weight": r.Weight, "active": r.Active, "compact": r.Compact,
 			"models": r.Models, "model_map": r.ModelMap, "revision": r.Revision,
@@ -78,10 +80,11 @@ func (s *Server) adminRoutes(c *gin.Context) error {
 }
 
 // saveRoute 必须显式设置启停、能力和型号，防止未加载完的编辑表单扩大授权。revision=0 只可创建。
-// 更新时空凭据沿用原授权；重新填写新凭据或修改真实型号映射均切换代次，旧会话不能跨代发送。
+// 更新时空凭据沿用原授权；重新填写新凭据或修改真实型号映射或协议均切换代次，旧会话不能跨代发送。
 func (s *Server) saveRoute(c *gin.Context) error {
 	var b struct {
 		ID, Provider, Origin, Key string
+		Protocol                  json.RawMessage
 		Priority, Weight          *int
 		Active, Compact           *bool
 		Revision                  int
@@ -103,6 +106,10 @@ func (s *Server) saveRoute(c *gin.Context) error {
 	r := upstreamRoute{ID: b.ID, Provider: b.Provider, Origin: b.Origin, Key: b.Key,
 		Priority: *b.Priority, Weight: *b.Weight, Active: *b.Active, Compact: *b.Compact,
 		Revision: b.Revision, Models: b.Models, ModelMap: b.ModelMap}
+	// 旧版表单未提交 protocol 时，新建采用历史默认，编辑则在写锁内继承原协议。
+	if b.Protocol != nil && (json.Unmarshal(b.Protocol, &r.Protocol) != nil || !r.Protocol.Valid()) {
+		return fail(400, "请选择有效的上游协议")
+	}
 	if !s.routes.allowed[r.Origin] || !r.validRouteMetadata() {
 		return fail(400, "请检查线路编号、所属池、允许的源、优先级、权重与模型映射")
 	}
@@ -128,21 +135,21 @@ func (s *Server) saveRoute(c *gin.Context) error {
 		// 凭据明文不进入 SQL。冲突分支只允许用精确的前一版覆盖同一不可变标识，
 		// 旧表单即使提交空凭据也无法撤回他人的轮换。审计与变更同事务提交。
 		tag, err := tx.Exec(ctx, `INSERT INTO upstream_routes AS old
- (id,provider,origin,priority,weight,active,compact,models,model_map,revision,generation,key_ciphertext,key_digest)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+ (id,provider,origin,priority,weight,active,compact,models,model_map,revision,generation,key_ciphertext,key_digest,protocol)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
  ON CONFLICT(id) DO UPDATE SET priority=excluded.priority,weight=excluded.weight,
  active=excluded.active,compact=excluded.compact,models=excluded.models,model_map=excluded.model_map,
  revision=excluded.revision,generation=excluded.generation,key_ciphertext=excluded.key_ciphertext,
- key_digest=excluded.key_digest,updated=now()
+ key_digest=excluded.key_digest,protocol=excluded.protocol,updated=now()
  WHERE old.provider=excluded.provider AND old.origin=excluded.origin AND old.revision=excluded.revision-1`,
-			r.ID, r.Provider, r.Origin, r.Priority, r.Weight, r.Active, r.Compact, r.Models, r.ModelMap, r.Revision, r.Generation, sealed, s.digest("upstream-key", r.Key))
+			r.ID, r.Provider, r.Origin, r.Priority, r.Weight, r.Active, r.Compact, r.Models, r.ModelMap, r.Revision, r.Generation, sealed, s.digest("upstream-key", r.Key), r.Protocol)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() != 1 {
 			return fail(409, "线路版本已变化，请刷新后重试")
 		}
-		target := fmt.Sprintf("%s/%s revision=%d generation=%d active=%t", r.Provider, r.ID, r.Revision, r.Generation, r.Active)
+		target := fmt.Sprintf("%s/%s revision=%d generation=%d active=%t protocol=%s", r.Provider, r.ID, r.Revision, r.Generation, r.Active, r.Protocol)
 		return audit(ctx, tx, c.GetInt("uid"), action, target)
 	})
 	if err != nil {
@@ -173,6 +180,15 @@ func (s *Server) prepareRoute(r *upstreamRoute, existing []upstreamRoute) (strin
 	if !counts.add(*r) {
 		return "", fail(409, "最多支持 16 家商家，每个池最多启用 8 条、登记 32 条独立线路")
 	}
+	if r.Protocol == "" {
+		r.Protocol = old.Protocol
+		if old.ID == "" {
+			r.Protocol = wire.Responses
+		}
+	}
+	if !r.Protocol.Valid() || r.Compact && r.Protocol != wire.Responses {
+		return "", fail(400, "只有 Responses 线路可开启 Compact")
+	}
 	r.Revision++
 	if old.ID == "" {
 		r.Generation = 1
@@ -194,7 +210,7 @@ func (s *Server) prepareRoute(r *upstreamRoute, existing []upstreamRoute) (strin
 		r.Generation++
 	} else {
 		r.Key = old.Key
-		if !maps.Equal(r.ModelMap, old.ModelMap) {
+		if r.Protocol != old.Protocol || !maps.Equal(r.ModelMap, old.ModelMap) {
 			r.Generation++
 		}
 	}
@@ -222,9 +238,9 @@ func (s *Server) checkRoute(ctx context.Context, tx pgx.Tx, r upstreamRoute) err
 	// 预检之后，其他调用的失败仍可能触发冷却。资金冻结前再看一次已提交的同代状态，
 	// 不持有健康记录锁，避免与在途响应结算互相等待。
 	err := tx.QueryRow(ctx, `SELECT true FROM upstream_routes u
- WHERE u.id=$1 AND u.provider=$2 AND u.revision=$3 AND u.generation=$4 AND u.active
+ WHERE u.id=$1 AND u.provider=$2 AND u.revision=$3 AND u.generation=$4 AND u.protocol=$5 AND u.active
  AND NOT EXISTS(SELECT FROM route_health h WHERE h.route_id=u.id AND h.generation=u.generation
- AND h.cooldown_until>statement_timestamp()) FOR SHARE OF u`, r.ID, r.Provider, r.Revision, r.Generation).Scan(&ok)
+ AND h.cooldown_until>statement_timestamp()) FOR SHARE OF u`, r.ID, r.Provider, r.Revision, r.Generation, r.Protocol).Scan(&ok)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return changed
 	}

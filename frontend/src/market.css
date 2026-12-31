@@ -20,9 +20,7 @@
   margin-bottom: 20px;
 }
 .marketTitle p,
-.merchantCards p,
-.marketBlank p,
-.keyHint {
+.merchantCards p {
   color: var(--sub);
   font-size: 14px;
 }
@@ -31,27 +29,20 @@
   font-weight: 400;
 }
 .marketTitle a,
-.keyHint a,
-.trialForm .note a,
-.comparison .note a,
-.prices .note a {
+.comparison .note a {
   color: var(--accent);
 }
 .marketTitle a svg {
   vertical-align: -2px;
-}
-.work .keyHint {
-  margin: 0 0 16px;
 }
 .comparison {
   scroll-margin-top: 18px;
 }
 .comparisonControls {
   display: grid;
-  grid-template-columns: minmax(150px, 1.45fr) minmax(128px, 0.9fr) auto minmax(
-      205px,
-      1.4fr
-    );
+  grid-template-columns:
+    minmax(135px, 1.25fr) minmax(172px, 1fr) minmax(118px, 0.75fr)
+    max-content minmax(190px, 1.35fr);
   gap: 14px;
   align-items: end;
   margin-bottom: 20px;
@@ -71,7 +62,7 @@
   background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--control-radius);
   font: inherit;
   font-size: 14px;
   padding-inline: 10px;
@@ -93,6 +84,14 @@
   gap: 8px;
   color: var(--ink);
   height: 38px;
+}
+.comparisonControls .compactOnly small {
+  display: block;
+  font-size: 12px;
+  line-height: 1.25;
+}
+.comparisonControls .compactOnly:has(:disabled) {
+  color: var(--sub);
 }
 .comparison .winner {
   background: var(--tint);
@@ -203,18 +202,6 @@
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.marketBlank {
-  padding-block: 54px;
-  text-align: center;
-}
-.marketBlank svg {
-  margin-bottom: 10px;
-  color: var(--accent);
-}
-.marketBlank p {
-  max-width: 510px;
-  margin: 8px auto 0;
-}
 .merchantSearch {
   max-width: 100%;
   gap: 8px;
@@ -223,18 +210,20 @@
   width: 190px;
   min-width: 0;
 }
-@media (max-width: 1110px) {
+/* 窄屏将预览结果独立成行。模型、协议、上限和压缩开关保持与键盘 Tab 一致的阅读顺序。 */
+@media (max-width: 1220px) {
   .comparisonControls {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    align-items: center;
+    grid-template-columns:
+      minmax(0, 1.35fr) minmax(172px, 1fr) minmax(118px, 0.85fr)
+      max-content;
   }
   .comparisonControls .winner {
     grid-column: 1/-1;
-    grid-row: 3;
   }
-  .comparisonControls .compactOnly {
-    height: auto;
-    grid-column: 1/-1;
+}
+@media (max-width: 960px) {
+  .comparisonControls {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
 }
 @media (max-width: 600px) {
@@ -256,17 +245,12 @@
   }
   .comparisonControls {
     gap: 12px;
-    grid-template-columns: 1fr auto;
+    grid-template-columns: minmax(0, 1fr) auto;
   }
-  .comparisonControls label:first-child {
+  .comparisonControls label:nth-child(-n + 2) {
     grid-column: 1/-1;
   }
-  .comparisonControls .compactOnly {
-    grid-column: 2;
-    align-self: end;
-    height: 38px;
-  }
-  .comparisonControls input {
+  .comparisonControls :is(input, select) {
     font-size: 16px;
   }
   .compareTable td:first-child strong {

@@ -2,14 +2,23 @@
 import { renderToStaticMarkup, renderToString } from "react-dom/server";
 import { PublicSite } from "./public";
 import { pages, type PublicPath } from "./pages";
+import { Showcase } from "./showcase";
 
 /** 从静态 HTML 模板生成公开页、不可索引的账户壳及搜索引擎发现文件。 */
-export function renderPages(template: string, origin: string, site: string) {
+export function renderPages(
+  templates: { site: string; account: string },
+  origin: string,
+  site: string,
+) {
   const output = new Map<string, string>();
   const urls: string[] = [];
   const titleSlot = "<title>TransferStation</title>";
   const contentSlot = '<div id="root"></div>';
-  if (!template.includes(titleSlot) || !template.includes(contentSlot))
+  if (
+    Object.values(templates).some(
+      (html) => !html.includes(titleSlot) || !html.includes(contentSlot),
+    )
+  )
     throw new Error("入口 HTML 缺少标题或根节点");
   for (const path of Object.keys(pages) as PublicPath[]) {
     const page = pages[path],
@@ -18,7 +27,7 @@ export function renderPages(template: string, origin: string, site: string) {
     urls.push(url);
     // 结构化数据只描述公开站点、页面和实际导航层次，绝不在构建时固化动态价格与用户数据。
     const type =
-      path === "/guide/"
+      path === "/guide/" || path === "/models/"
         ? "CollectionPage"
         : path.startsWith("/guide/")
           ? "TechArticle"
@@ -87,24 +96,24 @@ export function renderPages(template: string, origin: string, site: string) {
       </>,
     );
     const content = renderToString(
-      <PublicSite site={site} origin={origin} path={path} />,
+      <PublicSite
+        site={site}
+        origin={origin}
+        path={path}
+        Showcase={Showcase}
+      />,
     );
     output.set(
       path.slice(1) + "index.html",
-      template
+      templates.site
         .replace(titleSlot, () => head)
         .replace(contentSlot, () => '<div id="root">' + content + "</div>"),
     );
   }
   output.set(
     "app/index.html",
-    template.replace(titleSlot, () =>
-      renderToStaticMarkup(
-        <>
-          <title>{"账户中心 | " + site}</title>
-          <meta name="robots" content="noindex,nofollow" />
-        </>,
-      ),
+    templates.account.replace(titleSlot, () =>
+      renderToStaticMarkup(<title>{"账户中心 | " + site}</title>),
     ),
   );
   output.set(

@@ -1,9 +1,104 @@
 /* 客户端和运营端共用的工作区。侧栏、标题栏常驻，主体按哈希路由挂载，不保留上一页的敏感数据。 */
+.skipNav,
+.drawerClose {
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  font: inherit;
+  cursor: pointer;
+}
+.skipNav {
+  position: fixed;
+  z-index: 20;
+  top: 8px;
+  left: 10px;
+  padding: 8px 14px;
+}
+.skipNav:not(:focus-visible) {
+  transform: translateY(-150%);
+}
+.workGroup,
+.railHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.workGroup {
+  font-size: 13px;
+  color: var(--sub);
+}
+.railHead {
+  min-height: 56px;
+  justify-content: space-between;
+  padding: 0 8px;
+}
+.railHead img {
+  width: 28px;
+  height: 28px;
+}
+.drawerClose {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  background: transparent;
+  border: 0;
+}
+.drawerClose:hover {
+  background: var(--hover);
+}
+aside .drawerClose {
+  display: none;
+}
+.work main :is(a, button, input, select, textarea) {
+  scroll-margin-top: 70px;
+}
+.work main:focus-visible,
+.skipNav:focus-visible,
+.sidebar .brand:focus-visible,
+.drawerClose:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.work .panel h3 {
+  font-size: 16px;
+  letter-spacing: -0.2px;
+  font-weight: 620;
+}
+.pageLoading,
+.editorLoading {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  color: var(--sub);
+  padding: 32px 12px;
+}
+.editorLoading {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: var(--radius);
+  padding: 18px 24px;
+  font: inherit;
+}
+.editorLoading::backdrop {
+  background: #0b102544;
+}
+.dash > .loadError {
+  position: fixed;
+  z-index: 12;
+  inset: 0;
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
+}
 .sidebar nav {
   --nav-height: 36px;
   position: relative;
   isolation: isolate;
-  margin-top: 12px;
+  min-height: 0;
+  margin-top: 0;
+  overflow-x: hidden;
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
   overscroll-behavior: contain;
@@ -11,11 +106,12 @@
 .sidebar nav small {
   display: flex;
   align-items: center;
-  height: 38px;
-  padding: 8px 13px 0;
+  height: 36px;
+  padding: 8px 12px 2px;
+  font-weight: 500;
+  font-size: 12px;
 }
 .sidebar .operatorMenu {
-  margin-top: 5px;
   --nav-height: 34px;
 }
 .sidebar .operatorMenu small {
@@ -25,6 +121,15 @@
   .sidebar nav,
   .sidebar .operatorMenu {
     --nav-height: 44px;
+  }
+}
+@media (max-width: 830px) {
+  .workGroup {
+    display: none;
+  }
+  .bar .ant-btn.ant-btn-icon-only {
+    width: 40px;
+    height: 40px;
   }
 }
 
@@ -39,8 +144,8 @@
   inset: 0 0 auto;
   z-index: -1;
   pointer-events: none;
-  border-radius: 9px;
-  background: var(--tint);
+  border-radius: var(--control-radius);
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
   transform: translateY(var(--selected-top));
 }
 .sidebar nav:not([style]) .navHighlight {
@@ -49,9 +154,13 @@
 .sidebar nav a.selected {
   background: transparent;
 }
+.sidebar .navExternal {
+  display: inline-flex;
+  margin-left: auto;
+  color: var(--sub);
+}
 .sidebar nav a:not(.selected):hover {
-  background: var(--panel);
-  font-weight: 400;
+  background: var(--hover);
 }
 .sidebar nav a:focus-visible,
 .sidebar .bottom a:focus-visible,
@@ -60,11 +169,59 @@
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-.sidebar .bottom .ant-btn span {
-  padding-inline: 0;
+.sidebar .bottom .ant-btn {
+  width: 100%;
+  justify-content: flex-start;
+  padding-inline: 11px;
+  gap: 10px;
+  color: var(--sub);
+  font-size: 13.5px;
 }
 .sidebar .brand {
   color: var(--ink);
+  text-decoration: none;
+}
+
+/* 折叠只影响桌面侧栏，抽屉始终显示完整标签。保留链接和按钮的无障碍名称，
+   每个菜单项仍可分别聚焦，长菜单由原容器滚动，不用屏幕高度猜测可见项数。 */
+.dash[data-collapsed="true"] aside .sidebar {
+  padding-inline: 9px;
+}
+.dash[data-collapsed="true"]
+  aside
+  :is(.railHead, .bottom .ant-btn, nav a, .bottom a) {
+  justify-content: center;
+  padding-inline: 0;
+}
+.dash[data-collapsed="true"] aside .railHead a {
+  gap: 0;
+}
+.dash[data-collapsed="true"]
+  aside
+  :is(
+    .brand > span,
+    nav a span,
+    .bottom a span,
+    .bottom .ant-btn > span:not(.ant-btn-icon),
+    .accountEmail
+  ) {
+  position: absolute;
+  padding: 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.dash[data-collapsed="true"] aside nav small {
+  overflow: hidden;
+  font-size: 0;
+  padding: 0;
+  margin: 8px 12px;
+  height: 1px;
+  background: var(--line);
+}
+.dash[data-collapsed="true"] aside nav small:first-of-type {
+  display: none;
 }
 .work .bar h2 > span {
   display: inline-block;
@@ -78,11 +235,13 @@
   justify-content: space-between;
   gap: 8px;
 }
-.work .trendHead .ant-segmented {
+.work :is(.trendHead, .trialProtocol) .ant-segmented {
   color: var(--sub);
   background: var(--panel);
 }
-.work .trendHead :is(.ant-segmented-item-selected, .ant-segmented-thumb) {
+.work
+  :is(.trendHead, .trialProtocol)
+  :is(.ant-segmented-item-selected, .ant-segmented-thumb) {
   background: var(--surface);
   color: var(--accent);
 }
@@ -112,6 +271,10 @@
 }
 
 @media (max-width: 480px) {
+  .work .copyUrl {
+    font-size: 12px;
+    gap: 6px;
+  }
   .work .chart b,
   .work .chart small {
     font-size: 11px;
@@ -121,7 +284,7 @@
 /* 只在挂载时让新标题和各区域依次入场。延迟封顶，快速连点不会排队，刷新数据和换肤也不重播。 */
 @media (prefers-reduced-motion: no-preference) {
   .sidebar .navHighlight {
-    transition: transform var(--motion-enter) var(--ease-out);
+    transition: transform var(--slide);
   }
   .sidebar nav a,
   .sidebar .bottom a,
@@ -130,19 +293,45 @@
       color var(--motion-fast),
       background-color var(--motion-fast);
   }
-  .sidebar nav a svg,
   .work .links a svg:last-child,
   .work .quick a svg {
     transition: transform var(--motion-fast) var(--ease-out);
   }
+  /* 单次反馈跟随当前链接。图标内部用 CSS 的 fill-box 作为旋转和伸缩中心，
+     不在指针移动时逐个读取 SVG 路径长度，不修改列表尺寸或键盘焦点。 */
   .sidebar nav a:is(:hover, :focus-visible) svg {
-    transform: scale(1.12);
+    animation: navNudge 360ms var(--ease-out);
   }
   .sidebar nav a:is(:hover, :focus-visible) .lucide-key-round {
-    transform: rotate(-18deg);
+    animation-name: navUnlock;
   }
   .sidebar nav a:is(:hover, :focus-visible) .lucide-settings {
-    transform: rotate(45deg);
+    animation-name: navTurn;
+  }
+  .sidebar
+    nav
+    a:is(:hover, :focus-visible)
+    :is(.lucide-chart-column, .lucide-layout-dashboard) {
+    animation: none;
+  }
+  .sidebar
+    nav
+    a:is(:hover, :focus-visible)
+    :is(.lucide-chart-column, .lucide-layout-dashboard)
+    > * {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: navTile 360ms var(--ease-out);
+  }
+  .sidebar nav a:is(:hover, :focus-visible) .lucide-chart-column > * {
+    transform-origin: bottom;
+    animation-name: navBar;
+  }
+  .sidebar nav a:is(:hover, :focus-visible) svg > :nth-child(2) {
+    animation-delay: 35ms;
+  }
+  .sidebar nav a:is(:hover, :focus-visible) svg > :nth-child(n + 3) {
+    animation-delay: 70ms;
   }
   .work .links a:is(:hover, :focus-visible) svg:last-child {
     transform: translateX(3px);
@@ -151,18 +340,65 @@
     transform: translate(2px, -2px);
   }
   .work .bar h2 > span,
-  .work main > :is(.stats, .split, .panel, .ant-alert) {
+  .work main > :is(.stats, .split, .panel, .ant-alert, .trialGrid) {
     animation: workspaceEnter var(--motion-enter) var(--ease-out) backwards;
   }
   .work main > :nth-child(2) {
-    animation-delay: 28ms;
+    animation-delay: 32ms;
   }
   .work main > :nth-child(n + 3) {
-    animation-delay: 56ms;
+    animation-delay: 60ms;
   }
   .work .chart span {
     animation: growColumn 350ms var(--ease-out) backwards;
-    transition: height var(--motion-enter) var(--ease-out);
+    transition:
+      transform var(--slide),
+      background-color var(--motion-fast);
+  }
+  .work .chart b {
+    transition: transform var(--slide);
+  }
+  .work .usageReport tbody tr:nth-child(-n + 8) .usageBar i {
+    transform-origin: left;
+    animation: growUsage 350ms var(--ease-out) backwards;
+  }
+  .work .bar [aria-busy="true"] svg {
+    animation: refreshAccount 700ms linear infinite;
+  }
+}
+@keyframes navNudge {
+  45% {
+    transform: translateY(-2px);
+  }
+}
+@keyframes navUnlock {
+  45% {
+    transform: translate(1px, -1px) rotate(-20deg);
+  }
+}
+@keyframes navTurn {
+  45% {
+    transform: rotate(52deg);
+  }
+}
+@keyframes navTile {
+  45% {
+    transform: scale(0.58);
+  }
+}
+@keyframes navBar {
+  45% {
+    transform: scaleY(0.3);
+  }
+}
+@keyframes growUsage {
+  from {
+    transform: scaleX(0);
+  }
+}
+@keyframes refreshAccount {
+  to {
+    transform: rotate(360deg);
   }
 }
 @keyframes workspaceEnter {
@@ -177,6 +413,32 @@
   }
 }
 
+/* 密钥和上游调度均可独立打开，不依赖商家市场的异步样式加载顺序。 */
+.work .keyHint {
+  margin: 0 0 16px;
+  color: var(--sub);
+  font-size: 14px;
+}
+.work .keyHint a,
+.work .trialForm .note a,
+.work .prices .note a {
+  color: var(--accent);
+}
+.marketBlank {
+  padding-block: 54px;
+  text-align: center;
+}
+.marketBlank svg {
+  margin-bottom: 10px;
+  color: var(--accent);
+}
+.marketBlank p {
+  max-width: 510px;
+  margin: 8px auto 0;
+  color: var(--sub);
+  font-size: 14px;
+}
+
 /* 试调配置与响应分栏。输出窗口只呈现纯文本，保留空白，长串内容在容器内折行。 */
 .trialGrid {
   display: grid;
@@ -187,13 +449,27 @@
   margin-bottom: 12px;
   flex-wrap: wrap;
 }
-.trialGrid label {
+.trialGrid label:not(.ant-segmented-item),
+.trialProtocol {
   display: block;
   color: var(--sub);
   font-size: 14px;
   margin-bottom: 16px;
 }
-.trialGrid :is(input, select, textarea) {
+.trialProtocol .ant-segmented {
+  margin: 6px 0;
+}
+.trialProtocol .ant-segmented-item-label {
+  font-size: clamp(12px, 3.4vw, 14px);
+  line-height: 34px;
+  padding-inline: 4px;
+}
+.trialProtocol small {
+  display: block;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.trialGrid :is(input:not([type="radio"]), select, textarea) {
   display: block;
   width: 100%;
   min-width: 0;
@@ -205,7 +481,7 @@
   color: var(--ink);
   background: var(--bg);
 }
-.trialGrid :is(input, select, textarea):focus-visible {
+.trialGrid :is(input:not([type="radio"]), select, textarea):focus-visible {
   outline: 2px solid var(--accent);
 }
 .trialGrid textarea {
@@ -306,7 +582,7 @@
   }
 }
 @media (max-width: 680px) {
-  .trialGrid :is(input, select, textarea) {
+  .trialGrid :is(input:not([type="radio"]), select, textarea) {
     font-size: 16px;
   }
   .trialGrid .sectionTop {

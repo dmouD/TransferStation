@@ -214,6 +214,7 @@ test("新增线路提示接管，拒绝越界映射与客户密钥，提交后�
       id: row.id,
       provider: "station",
       origin,
+      protocol: "responses",
       priority: 0,
       weight: 1000,
       compact: true,
@@ -231,6 +232,7 @@ test("新增线路提示接管，拒绝越界映射与客户密钥，提交后�
   await modal.getByLabel("线路池编号").fill("station");
   await expect(modal.getByRole("alert")).toContainText("不会退回环境授权");
   await modal.getByLabel("上游来源").selectOption(origin);
+  await expect(modal.getByLabel("上游协议")).toHaveValue("responses");
   await modal.getByLabel("优先级").fill("0");
   await modal.getByLabel("同级权重").fill("1000");
   await modal.getByLabel("公开模型范围").fill("ts-demo");
@@ -284,6 +286,7 @@ test("允许预先登记停用线路，达到启用上限时阻止误开，版�
       id: "unit-8",
       provider: "north",
       origin,
+      protocol: "responses",
       priority: 10,
       weight: 35,
       active: false,
@@ -345,6 +348,7 @@ test("普通调整不提交密钥，冲突不重放，轮换凭据不回显并�
       id: "north-1",
       provider: "north",
       origin,
+      protocol: "responses",
       priority: 10,
       weight: 75,
       active: false,
@@ -417,4 +421,111 @@ test("普通调整不提交密钥，冲突不重放，轮换凭据不回显并�
       ].some((x) => x.includes("rotation-example")),
     ),
   ).toBe(false);
+});
+
+test("旧线路沿用 Responses，切换协议时关闭 Compact，重读服务端版本和代次", async ({
+  page,
+}) => {
+  await profile(page);
+  await page.setViewportSize({ width: 320, height: 790 });
+  const writes: { protocol: string; compact: boolean; revision: number }[] = [];
+  const catalog = {
+    ...upstream,
+    id: "north-messages",
+    protocol: "messages",
+    compact: false,
+  };
+  await page.route("**/api/admin/routes", (route) => {
+    const request = route.request();
+    if (request.method() === "GET") {
+      const latest = writes.at(-1);
+      const current = latest
+        ? {
+            ...upstream,
+            protocol: latest.protocol,
+            compact: latest.compact,
+            revision: latest.revision + 1,
+            generation: upstream.generation + writes.length,
+          }
+        : upstream;
+      return route.fulfill({ json: { ...data, routes: [current, catalog] } });
+    }
+    const body = request.postDataJSON();
+    // 更换协议不暗示换密钥。浏览器不提交旧授权，也不自行计算下一代次。
+    expect("key" in body || "generation" in body).toBe(false);
+    const { protocol, compact, revision } = body;
+    writes.push({ protocol, compact, revision });
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto("/app/#admin/routes");
+  const row = page.getByRole("article", { name: "north-1" });
+  const edit = row.getByRole("button", { name: "编辑线路" });
+  const modal = page.getByRole("dialog");
+  const protocol = modal.getByLabel("上游协议");
+  const compact = modal.getByLabel("支持 Compact");
+  const save = modal.getByRole("button", { name: "保存线路" });
+  // 同池已有另一条 Messages 线路。它不能稀释原生 Responses 的配置占比。
+  await expect(row).toContainText("Responses");
+  await expect(row).toContainText("100%");
+  await expect(row).toContainText("Compact");
+  await edit.press("Enter");
+  await expect(protocol).toHaveValue("responses");
+  await expect(compact).toBeChecked();
+  await expect(modal).toContainText("GET /v1/models");
+  await expect(modal).toContainText("POST /v1/responses");
+  await protocol.selectOption("chat");
+  await expect(protocol).toHaveValue("chat");
+  await expect(compact).toBeDisabled();
+  await expect(compact).not.toBeChecked();
+  await expect(modal).toContainText("POST /v1/chat/completions");
+  await expect(modal).toContainText("Authorization: Bearer");
+  await expect(modal.getByRole("alert")).toContainText("递增授权代次");
+  await expect(modal.getByRole("alert")).toContainText("旧会话无法续聊");
+  await protocol.press("Home");
+  await expect(compact).toBeEnabled();
+  await expect(compact).not.toBeChecked();
+  await expect(modal.getByRole("alert")).toHaveCount(0);
+  await protocol.selectOption("chat");
+  await save.click();
+  await expect(row).toContainText("Chat Completions");
+  await expect(row).not.toContainText("Compact");
+  await edit.click();
+  await expect(protocol).toHaveValue("chat");
+  await expect(modal).toContainText("版本 8 · 授权代次 3");
+  await protocol.selectOption("messages");
+  await expect(compact).toBeDisabled();
+  await expect(modal).toContainText("POST /v1/messages");
+  await expect(modal).toContainText("X-Api-Key");
+  await expect(modal).toContainText("Anthropic-Version: 2023-06-01");
+  await expect(modal).not.toContainText("Authorization: Bearer");
+  expect(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  await save.press("Enter");
+  await expect(row).toContainText("Messages");
+  await expect(row).toContainText("50%");
+  await edit.click();
+  await expect(protocol).toHaveValue("messages");
+  await expect(modal).toContainText("版本 9 · 授权代次 4");
+  expect(writes).toEqual([
+    { protocol: "chat", compact: false, revision: 7 },
+    { protocol: "messages", compact: false, revision: 8 },
+  ]);
+});
+
+test("新协议超出当前管理端支持范围时不误用 Responses，也不允许编辑和核对", async ({
+  page,
+}) => {
+  await profile(page);
+  await page.route("**/api/admin/routes", (route) =>
+    route.fulfill({
+      json: { ...data, routes: [{ ...upstream, protocol: "future" }] },
+    }),
+  );
+  await page.goto("/app/#admin/routes");
+  const row = page.getByRole("article", { name: "north-1" });
+  await expect(row).toContainText("未知协议");
+  await expect(row).not.toContainText("Compact");
+  await expect(row.getByRole("button", { name: "编辑线路" })).toBeDisabled();
+  await expect(row.getByRole("button", { name: "核对目录" })).toBeDisabled();
 });

@@ -125,12 +125,12 @@ func (s *Server) reserve(ctx context.Context, k identity, id, model, path string
 		if err := s.checkRoute(ctx, tx, d.route); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO requests(id,uid,key_id,price_id,multiplier,model,endpoint,route_id,route_generation,route_strategy,route_reason,route_revision,route_switched)
- VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8::text,''),$9,$10,$11,$12,$13)`, id, k.uid, k.key, p.ID, k.multiplier, model, path, d.route.ID, d.route.Generation, d.strategy, d.reason, d.route.Revision, d.switched)
+		_, err = tx.Exec(ctx, `INSERT INTO requests(id,uid,key_id,price_id,multiplier,model,endpoint,route_id,route_generation,route_strategy,route_reason,route_revision,route_switched,upstream_protocol)
+ VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8::text,''),$9,$10,$11,$12,$13,$14)`, id, k.uid, k.key, p.ID, k.multiplier, model, path, d.route.ID, d.route.Generation, d.strategy, d.reason, d.route.Revision, d.switched, d.route.Protocol)
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, "INSERT INTO billing_reservations VALUES($1,$2)", id, maxFee)
+		_, err = tx.Exec(ctx, "INSERT INTO billing_reservations(request_id,amount,output_limit) VALUES($1,$2,$3)", id, maxFee, output)
 		return err
 	})
 }
@@ -158,12 +158,12 @@ func (s *Server) finishWithSignal(ctx context.Context, id string, o outcome, act
 	var signal *bool
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		var p price
-		var uid, key int
+		var uid, key, outputLimit int
 		var held, ratio int64
 		var model, state string
 		var created time.Time
-		dest := []any{&state, &uid, &key, &held, &ratio, &model, &created}
-		err := tx.QueryRow(ctx, "SELECT r.state,r.uid,r.key_id,b.amount,r.multiplier,r.model,r.created,"+priceCols+" FROM requests r JOIN billing_reservations b ON b.request_id=r.id JOIN model_prices p ON r.price_id=p.id WHERE r.id=$1 FOR UPDATE OF r", id).Scan(append(dest, p.fields()...)...)
+		dest := []any{&state, &uid, &key, &held, &ratio, &model, &created, &outputLimit}
+		err := tx.QueryRow(ctx, "SELECT r.state,r.uid,r.key_id,b.amount,r.multiplier,r.model,r.created,coalesce(b.output_limit,p.output_limit),"+priceCols+" FROM requests r JOIN billing_reservations b ON b.request_id=r.id JOIN model_prices p ON r.price_id=p.id WHERE r.id=$1 FOR UPDATE OF r", id).Scan(append(dest, p.fields()...)...)
 		if err != nil {
 			return err
 		}
@@ -177,6 +177,14 @@ func (s *Server) finishWithSignal(ctx context.Context, id string, o outcome, act
 			if err = audit(ctx, tx, actor, "resolve", id); err != nil {
 				return err
 			}
+		}
+		// 冻结额只能保护资金总数。输入偏小时，超出客户上限的输出仍可能低于冻结额。
+		// 先核对两项 Token 上界，防止越界数据自动扣费、建立前序绑定或产生成功信号。
+		if u := o.meter; u != nil && (!u.valid() || u.Input > int64(p.ContextLimit) || u.Output > int64(outputLimit)) {
+			if actor != 0 {
+				return fail(409, "用量超过原请求上限，请重新核对")
+			}
+			o.meter, o.response, o.limited = nil, "", false
 		}
 		if o.response != "" {
 			// 同一上游编号若出现第二个所有者，将归属置空，避免可疑响应被任何客户继续引用。

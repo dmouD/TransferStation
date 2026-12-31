@@ -4,9 +4,9 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useRef,
   useState,
 } from "react";
-import { createRoot } from "react-dom/client";
 import {
   Alert,
   App,
@@ -24,6 +24,7 @@ import {
   SquareTerminal,
   Store,
   BookOpen,
+  Box,
   ChartColumn,
   ChevronRight,
   ClipboardList,
@@ -35,6 +36,8 @@ import {
   LogOut,
   Menu,
   Network,
+  PanelLeftClose,
+  PanelLeftOpen,
   Route,
   PanelTop,
   Receipt,
@@ -47,6 +50,7 @@ import {
   UsersRound,
   Wallet,
   Webhook,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -57,19 +61,67 @@ import {
   type Page,
   type Row,
 } from "./api";
-import { Guide } from "./public";
-import { Prices } from "./prices";
-import { Auth } from "./auth";
+import type { prepareAccount } from "./accountSession";
+import { AccountLoading, deferredView } from "./deferred";
 import { useTheme } from "./theme";
 import { Brand, ThemeButton, CopyButton, Stat } from "./common";
 import { createKey, Editor, type Action } from "./forms";
-import { Records } from "./records";
-import { Playground } from "./playground";
-import { UsageReport } from "./usage";
-import { Market } from "./market";
-import { AdminRoutes } from "./adminRoutes";
 import "./workspace.css";
 import "./function-motion.css";
+
+// 组件类型在模块级别保持稳定，更新账户资料和切换主题不会重置尚未提交的表单。
+const Auth = deferredView(
+  async () => (await import("./auth")).Auth,
+  AccountLoading,
+);
+const Records = deferredView(
+  async () => (await import("./records")).Records,
+  () => <PageLoading label="记录" />,
+);
+const Playground = deferredView(
+  async () => (await import("./playground")).Playground,
+  () => <PageLoading label="在线试调" />,
+);
+const UsageReport = deferredView(
+  async () => (await import("./usage")).UsageReport,
+  () => <PageLoading label="用量分析" />,
+);
+const Market = deferredView(
+  async () => (await import("./market")).Market,
+  () => <PageLoading label="商家" />,
+);
+const AdminRoutes = deferredView(
+  async () => (await import("./adminRoutes")).AdminRoutes,
+  () => <PageLoading label="上游调度" />,
+);
+const Prices = deferredView(
+  async () => (await import("./prices")).Prices,
+  () => <PageLoading label="模型价格" />,
+);
+const Guide = deferredView(
+  async () => (await import("./guide")).Guide,
+  () => <PageLoading label="接入指南" />,
+);
+
+/** 只为实际指向的菜单项加载代码。预热阶段不挂载组件，也不会发送接口请求。 */
+function warmPage(path: string) {
+  if (path === "providers") Market.preload();
+  else if (path === "playground") Playground.preload();
+  else if (path === "usage") UsageReport.preload();
+  else if (path === "routes") AdminRoutes.preload();
+  else if (path === "models") Prices.preload();
+  else if (path === "docs") Guide.preload();
+  else if (!["summary", "profile"].includes(path)) Records.preload();
+}
+
+/** 路由等待时保留侧栏和标题，旧页面及其中的敏感输入同步卸载。 */
+function PageLoading({ label }: { label: string }) {
+  return (
+    <div className="pageLoading" role="status">
+      正在载入{label}…
+    </div>
+  );
+}
 
 /** 每组的首项携带组名，侧栏和快捷入口共用同一份路由及图标。 */
 type Nav = [path: string, label: string, icon: LucideIcon, group?: string];
@@ -107,6 +159,12 @@ const operations: Nav[] = [
 ];
 const unauth = ["login", "register", "reset"];
 
+/** 登录只可返回站内客户页，保留当前型号、协议和筛选条件。管理页和未知地址统一回到账户概览。 */
+function loginDestination(route: string) {
+  const path = route.split("?")[0];
+  return customer.some(([name]) => name === path) ? route : "overview";
+}
+
 // 柱顶空间有限，较长的数值使用万、亿等简写。悬停提示和读屏文案保留完整计数。
 const chartCount = new Intl.NumberFormat("zh-CN", {
   notation: "compact",
@@ -122,7 +180,8 @@ function Overview({
   profile: Profile;
   edit: (a: Action) => void;
 }) {
-  // 只改变已加载数据的展示维度，沿用每天的 DOM 节点，连续切换时从当前柱高平滑过渡。
+  // 图表只切换已加载的展示维度。柱体与数值共享 0 到 1 的比例，
+  // 只动画缩放与平移，切换指标时不逐帧改变图表高度或挤动下方明细。
   const [metric, setMetric] = useState<"calls" | "tokens">("calls");
   const { stats, user } = profile,
     today = stats.at(-1)!,
@@ -170,8 +229,16 @@ function Overview({
                 label = `${s.day} · ${count.toLocaleString()} ${unit}`;
               return (
                 <div key={s.day} role="img" aria-label={label} title={label}>
-                  <b>{count < 10000 ? count : chartCount.format(count)}</b>
-                  <span style={{ height: (count / max) * 74 + "%" }} />
+                  <div className="columnTrack">
+                    <b
+                      style={{
+                        transform: `translateY(-${(count / max) * 100}%)`,
+                      }}
+                    >
+                      {count < 10000 ? count : chartCount.format(count)}
+                    </b>
+                    <span style={{ transform: `scaleY(${count / max})` }} />
+                  </div>
                   <small>{s.day}</small>
                 </div>
               );
@@ -300,6 +367,8 @@ function Dashboard({
   profile,
   route,
   buttons,
+  refreshing,
+  failed,
   update,
   logout,
 }: {
@@ -307,11 +376,14 @@ function Dashboard({
   profile: Profile;
   route: string;
   buttons: React.ReactNode;
+  refreshing: boolean;
+  failed: boolean;
   update: () => Promise<void>;
   logout: () => void;
 }) {
   const [action, edit] = useState<Action>(),
     [drawer, open] = useState(false),
+    [collapsed, collapse] = useState(false),
     [revision, bump] = useState(0);
   const admin = route.startsWith("admin/") && profile.user.admin,
     items = admin ? operations : customer;
@@ -319,18 +391,30 @@ function Dashboard({
   const params = new URLSearchParams(query);
   const current = view.split("/").at(-1),
     [table, title] = items.find(([path]) => path === current) || items[0];
+  const group = items
+    .slice(0, items.findIndex(([path]) => path === table) + 1)
+    .reverse()
+    .find((item) => item[3])?.[3];
   // 指示块与选中项共用滚动容器，测量相对位置即可。首次打开深链接、横竖屏切换或从抽屉
   // 返回桌面时，重新把选中项移到可见范围。每个菜单只观察当前项，切换时解除旧项的观察。
   const showCurrent = useCallback((link: HTMLAnchorElement | null) => {
     const nav = link?.parentElement;
     if (!link || !nav) return;
     const align = () => {
-      if (!link.offsetHeight) return;
-      nav.style.setProperty("--selected-top", link.offsetTop + "px");
-      link.scrollIntoView({ block: "nearest" });
+      const height = link.offsetHeight;
+      if (!height) return;
+      const top = link.offsetTop;
+      const bottom = top + height;
+      const viewport = nav.clientHeight;
+      const scroll = nav.scrollTop;
+      nav.style.setProperty("--selected-top", top + "px");
+      // 只滚动菜单，抽屉或收起侧栏时不把用户正在阅读的正文拉回顶部。
+      if (top < scroll) nav.scrollTop = top;
+      else if (bottom > scroll + viewport) nav.scrollTop = bottom - viewport;
     };
     const observer = new ResizeObserver(align);
     observer.observe(nav);
+    observer.observe(link);
     align();
     return () => observer.disconnect();
   }, []);
@@ -341,7 +425,17 @@ function Dashboard({
   const { user } = profile;
   const nav = (
     <div className="sidebar">
-      <Brand site={info.settings.site} />
+      <div className="railHead">
+        <Brand site={info.settings.site} />
+        <button
+          className="drawerClose"
+          type="button"
+          aria-label="关闭菜单"
+          onClick={() => open(false)}
+        >
+          <X size={18} />
+        </button>
+      </div>
       <nav
         className={admin ? "operatorMenu" : undefined}
         aria-label={admin ? "运营管理" : "个人工作区"}
@@ -350,15 +444,36 @@ function Dashboard({
         {items.map(([path, label, Icon, group]) => (
           <Fragment key={path}>
             {group && <small>{group}</small>}
+            {/* 广场使用公开的独立地址。另开标签页保留用户正在填写的试调内容和当前工作区。 */}
+            {path === "models" && (
+              <a
+                href="/models/"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="在新标签页打开模型广场"
+                onClick={() => open(false)}
+              >
+                <Box size={17} aria-hidden="true" />
+                <span>模型广场</span>
+                <span className="navExternal" aria-hidden="true">
+                  <ArrowUpRight size={13} />
+                </span>
+              </a>
+            )}
             <a
               href={"#" + (admin ? "admin/" : "") + path}
               onClick={() => open(false)}
+              onPointerEnter={(event) => {
+                if (event.pointerType === "mouse") warmPage(path);
+              }}
+              onFocus={() => warmPage(path)}
+              title={collapsed ? label : undefined}
               ref={table === path ? showCurrent : undefined}
               aria-current={table === path ? "page" : undefined}
               className={table === path ? "selected" : ""}
             >
-              <Icon size={17} />
-              {label}
+              <Icon size={17} aria-hidden="true" />
+              <span>{label}</span>
             </a>
           </Fragment>
         ))}
@@ -367,28 +482,44 @@ function Dashboard({
         {user.admin && (
           <a
             href={admin ? "#overview" : "#admin/summary"}
+            title={admin ? "返回用户端" : "进入管理端"}
             onClick={() => open(false)}
           >
             <Webhook size={16} />
-            {admin ? "返回用户端" : "进入管理端"}
+            <span>{admin ? "返回用户端" : "进入管理端"}</span>
           </a>
         )}
-        <span title={user.email}>{user.email}</span>
-        <Button type="text" icon={<LogOut size={15} />} onClick={logout}>
+        <span className="accountEmail" title={user.email}>
+          {user.email}
+        </span>
+        <Button
+          type="text"
+          title="退出登录"
+          icon={<LogOut size={16} />}
+          onClick={logout}
+        >
           退出登录
         </Button>
       </div>
     </div>
   );
   return (
-    <div className="dash">
-      <aside>{nav}</aside>
+    <div className="dash" data-collapsed={collapsed}>
+      <button
+        type="button"
+        className="skipNav"
+        onClick={() => document.getElementById("workspace")?.focus()}
+      >
+        跳到主要内容
+      </button>
+      <aside id="desktopNav">{nav}</aside>
       <Drawer
+        aria-label="工作区菜单"
         placement="left"
         open={drawer}
         destroyOnHidden
         onClose={() => open(false)}
-        size={240}
+        size={256}
         closable={false}
         styles={{ body: { padding: 0 } }}
       >
@@ -404,6 +535,25 @@ function Dashboard({
             icon={<Menu size={20} />}
             onClick={() => open(true)}
           />
+          <Button
+            className="railToggle"
+            type="text"
+            aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
+            aria-expanded={!collapsed}
+            aria-controls="desktopNav"
+            icon={
+              collapsed ? (
+                <PanelLeftOpen size={18} />
+              ) : (
+                <PanelLeftClose size={18} />
+              )
+            }
+            onClick={() => collapse(!collapsed)}
+          />
+          <span className="workGroup" aria-hidden="true">
+            {group}
+            <ChevronRight size={14} />
+          </span>
           <h2 aria-live="polite">
             <span key={route}>{title}</span>
           </h2>
@@ -411,6 +561,8 @@ function Dashboard({
             <Button
               type="text"
               aria-label="刷新工作区"
+              aria-busy={refreshing}
+              disabled={refreshing}
               onClick={refresh}
               icon={<RefreshCw size={16} />}
             />
@@ -422,7 +574,13 @@ function Dashboard({
             )}
           </div>
         </header>
-        <main key={route}>
+        <main key={route} id="workspace" tabIndex={-1} aria-label={title}>
+          {failed && (
+            <Alert
+              type="warning"
+              title="账户资料刷新失败，当前显示上次读取的资料。请刷新工作区重试。"
+            />
+          )}
           {!admin && info.settings.announcement && (
             <Alert type="info" title={info.settings.announcement} />
           )}
@@ -438,11 +596,13 @@ function Dashboard({
               revision={revision}
               edit={edit}
               requested={params.get("model") || ""}
+              requestedProtocol={params.get("protocol") || ""}
             />
           ) : table === "playground" ? (
             <Playground
               prices={info.prices}
               requested={params.get("model") || ""}
+              requestedProtocol={params.get("protocol") || ""}
             />
           ) : table === "usage" ? (
             <UsageReport revision={revision} />
@@ -565,43 +725,74 @@ function Dashboard({
   );
 }
 
-/** 启动时并行获取公开信息和个人会话。失效时移除缓存资料，导航到登录页。 */
-function Site({ dark, flip }: { dark: boolean; flip: () => void }) {
+/** 接收入口已启动的首次查询。后续刷新使用新请求，会话过期时立即卸载工作区。 */
+function Site({
+  dark,
+  flip,
+  request,
+}: {
+  dark: boolean;
+  flip: () => void;
+  request: ReturnType<typeof prepareAccount>;
+}) {
   const [route, setRoute] = useState(location.hash.slice(1) || "overview"),
     [info, setInfo] = useState<PublicInfo>(),
     [profile, setProfile] = useState<Profile | null>(),
-    [failed, setFailed] = useState(false);
+    [failed, setFailed] = useState(false),
+    [refreshing, setRefreshing] = useState(false);
+  const active = useRef<AbortController | null>(null);
   const { message } = App.useApp();
-  // 只有站内客户页面能作为登录后的落点，保留从公开价格页带来的试调型号。
-  const [destination] = useState(() =>
-    customer.some(([name]) => name === route.split("?")[0])
-      ? route
-      : "overview",
-  );
+  const [destination, setDestination] = useState(() => loginDestination(route));
   const update = useCallback(async () => {
-    try {
-      const [pub, me] = await Promise.all([
-        api<PublicInfo>("public"),
-        api<Profile>("me").catch(() => null),
-      ]);
+    // 主动刷新和表单完成可能重叠，只有最后一次完整查询可以替换界面。
+    // 这里只取消读取，不中断已经开始的资金操作和推理请求。
+    active.current?.abort();
+    const { controller, result } = request();
+    active.current = controller;
+    setRefreshing(true);
+    const [pub, me] = await result;
+    if (controller.signal.aborted) return;
+    setRefreshing(false);
+    if (pub && me !== undefined) {
       setInfo(pub);
       setProfile(me);
       document.title = "账户中心 | " + pub.settings.site;
       setFailed(false);
-    } catch {
+    } else {
+      // 目录故障时仍须尊重已核实的退出、换号及角色变更，不能保留其他身份的表单或余额。
+      // 只有会话读取失败或确认身份未变化，才允许在本页继续查看尚未保存的一次性密钥。
+      if (me !== undefined)
+        setProfile((old) =>
+          me &&
+          old &&
+          old.user.id === me.user.id &&
+          old.user.admin === me.user.admin
+            ? old
+            : null,
+        );
       setFailed(true);
     }
-  }, []);
+  }, [request]);
   useEffect(() => {
     void update();
-    const navigate = () => setRoute(location.hash.slice(1) || "overview"),
+    const navigate = () => {
+        const next = location.hash.slice(1) || "overview";
+        setRoute(next);
+        // 跟随每次切页，避免会话过期后回到旧型号。登录、注册和重置密码之间切换时保留原落点。
+        if (!unauth.includes(next.split("?")[0]))
+          setDestination(loginDestination(next));
+      },
       expired = () => {
+        active.current?.abort();
+        setRefreshing(false);
+        setFailed(false);
         setProfile(null);
         location.hash = "login";
       };
     addEventListener("hashchange", navigate);
     addEventListener("expired", expired);
     return () => {
+      active.current?.abort();
       removeEventListener("hashchange", navigate);
       removeEventListener("expired", expired);
     };
@@ -613,6 +804,7 @@ function Site({ dark, flip }: { dark: boolean; flip: () => void }) {
   const logout = async () => {
     try {
       await api("account/logout", {});
+      active.current?.abort();
       setProfile(null);
       location.assign("/");
     } catch (e) {
@@ -620,22 +812,33 @@ function Site({ dark, flip }: { dark: boolean; flip: () => void }) {
     }
   };
   const buttons = <ThemeButton dark={dark} flip={flip} />;
-  if (failed)
+  if (failed && !profile)
     return (
       <div className="empty">
-        <Button onClick={update}>连接失败，重新加载</Button>
+        <Button onClick={update} disabled={refreshing}>
+          连接失败，重新加载
+        </Button>
       </div>
     );
-  if (!info || profile === undefined)
+  if (!info || profile === undefined) return <AccountLoading />;
+  const path = route.split("?")[0];
+  if (profile && !unauth.includes(path))
     return (
-      <div role="status" className="accountLoading">
-        <img src="/mark.svg" width="36" height="36" alt="" />
-        正在载入账户…
-      </div>
+      <Dashboard
+        key={[profile.user.id, profile.user.admin].join("/")}
+        {...{
+          profile,
+          info,
+          route,
+          buttons,
+          update,
+          logout,
+          refreshing,
+          failed,
+        }}
+      />
     );
-  if (profile && !unauth.includes(route))
-    return <Dashboard {...{ profile, info, route, buttons, update, logout }} />;
-  const mode = unauth.includes(route) ? route : "login";
+  const mode = unauth.includes(path) ? path : "login";
   return (
     <main className="accountEntry">
       <Auth mode={mode} info={info} done={update} destination={destination} />
@@ -643,8 +846,12 @@ function Site({ dark, flip }: { dark: boolean; flip: () => void }) {
   );
 }
 
-/** 跟随系统动态效果偏好，主题是唯一持久化的本地设置。 */
-function Root() {
+/** 账户入口跟随系统动态效果偏好，主题是唯一持久化的本地设置。 */
+export function Account({
+  request,
+}: {
+  request: ReturnType<typeof prepareAccount>;
+}) {
   // Ant Design 首次禁用动效时会插入 MotionProvider。首次渲染就保留此层，
   // 避免用户中途开启“减少动态效果”时重挂载整个表单或销毁尚未保存的一次性密钥。
   const [motion, setMotion] = useState(false);
@@ -664,18 +871,28 @@ function Root() {
         algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
         token: {
           motion,
-          colorPrimary: dark ? "#a58dff" : "#6142eb",
-          borderRadius: 9,
+          colorPrimary: dark ? "#abb1ff" : "#5059bd",
+          colorLink: dark ? "#abb1ff" : "#5059bd",
+          colorBgContainer: dark ? "#1a1b20" : "#ffffff",
+          colorBgElevated: dark ? "#1a1b20" : "#ffffff",
+          colorBorder: dark ? "#44464f" : "#d5d6de",
+          colorText: dark ? "#ebecf1" : "#202126",
+          borderRadius: 7,
           fontFamily: "inherit",
-          controlHeight: 38,
-          controlHeightLG: 46,
+          controlHeight: 36,
+          controlHeightLG: 44,
+        },
+        components: {
+          Button: {
+            primaryShadow: "none",
+            primaryColor: dark ? "#12131a" : "#ffffff",
+          },
         },
       }}
     >
       <App>
-        <Site dark={dark} flip={flip} />
+        <Site dark={dark} flip={flip} request={request} />
       </App>
     </ConfigProvider>
   );
 }
-createRoot(document.getElementById("root")!).render(<Root />);

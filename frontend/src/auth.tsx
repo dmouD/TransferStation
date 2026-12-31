@@ -38,7 +38,7 @@ export function Auth(props: AuthProps) {
           <div className="authBrand">
             <Brand site={props.info.settings.site} />
             <StackArt />
-            <p>Codex · Responses SDK</p>
+            <p>Codex · Claude Code · OpenCode</p>
           </div>
           {panel}
         </div>
