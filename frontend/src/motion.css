@@ -21,7 +21,7 @@
     pointer-events: none;
   }
   ::view-transition-group(*) {
-    animation-duration: var(--motion-enter);
+    animation-duration: 240ms;
     animation-timing-function: var(--ease-out);
   }
 
@@ -41,19 +41,22 @@
   }
   .home .intro .actions,
   .home .features {
-    animation-delay: 90ms;
+    animation-delay: 60ms;
   }
   .guideExample {
     animation-duration: 200ms;
   }
   .accountLoading,
+  .pageLoading,
+  .editorLoading,
+  .editorLoading::backdrop,
   .catalogNotice:has(noscript) {
-    animation: appear var(--motion-fast) ease-out 110ms backwards;
+    animation: appear var(--motion-fast) ease-out 80ms backwards;
   }
 
   /* 首页只在入场时将网关层叠展开并点亮端点一次，静止后不再占用合成资源。 */
   .hero .art {
-    animation: stackIn 540ms var(--ease-out) backwards;
+    animation: stackIn 480ms var(--ease-out) backwards;
   }
   .hero .middlePlate {
     animation: separate 480ms var(--ease-out) backwards;
@@ -63,12 +66,12 @@
     animation: separate 600ms var(--ease-out) backwards;
   }
   .hero .traces {
-    animation: appear 380ms ease-out 220ms backwards;
+    animation: appear 320ms ease-out 160ms backwards;
   }
   .hero .nodeHalo {
     transform-box: fill-box;
     transform-origin: center;
-    animation: signal 750ms ease-out 350ms;
+    animation: signal 520ms ease-out 240ms;
   }
 
   /* 换肤只过渡主要底色及文字。避免用全屏截图保存当前账户内容，也不改变表单或表格几何尺寸。 */
@@ -101,16 +104,16 @@
   }
   .publicSite :is(.action, .plain, .copyCode):active,
   .code .copyCode:active {
-    transform: scale(0.97);
+    transform: scale(0.975);
   }
   .endpoint .copyCode:hover {
     background-color: color-mix(in srgb, var(--accent) 20%, var(--surface));
   }
   .code .copyCode:hover {
-    background-color: #525270;
+    background-color: #505364;
   }
   .clientNav::before {
-    transition: transform var(--motion-enter) var(--ease-out);
+    transition: transform var(--slide);
   }
   .action .lucide-arrow-right,
   .publicSite footer svg,

@@ -15,6 +15,8 @@ export interface PublicInfo {
     announcement: string;
   };
   prices: Row[];
+  /** 仅模型广场显式请求。只列出已上架的商家零售价和本地可用协议，不能用于结算。 */
+  offers?: Row[];
 }
 /** 当前登录者和最近七个自然日的消费汇总，余额单位为微元。 */
 export interface Profile {
@@ -50,9 +52,20 @@ export async function api<T = Row>(
   });
   const data = await r.json().catch(() => null);
   if (!r.ok || !data) {
-    if (r.status === 401 && !path.startsWith("auth/") && path !== "me")
+    // 公开目录的 401 可能来自代理，不能据此取消并行的首次账户读取。/me 由账户入口判断，
+    // 已取消的旧查询也不能让新登录的用户退出。
+    const endpoint = path.split("?")[0];
+    if (
+      r.status === 401 &&
+      !signal?.aborted &&
+      !endpoint.startsWith("auth/") &&
+      !["me", "public"].includes(endpoint)
+    )
       window.dispatchEvent(new Event("expired"));
-    throw new Error(data?.error?.message || "暂时无法连接服务");
+    // 会话失效才能卸载个人资料。短暂网络故障保留正在编辑的表单和一次性密钥。
+    throw Object.assign(new Error(data?.error?.message || "暂时无法连接服务"), {
+      status: r.status,
+    });
   }
   return data;
 }

@@ -1,6 +1,6 @@
 /** 市场本地预览使用公开报价和分接口采样。仅预估先后顺序，不探测上游，也不会为客户发起推理。 */
 import { estimate } from "./api";
-import type { Offer, Provider } from "./merchant";
+import type { Offer, OfferEndpoint, Provider } from "./merchant";
 import { validateRouting, type Routing, type RoutingDraft } from "./routing";
 
 /** 市场预检与快捷创建共用新密钥的订阅范围。刷新时不删除草稿里已退订的商家，
@@ -29,12 +29,13 @@ export function marketRouting(
   return policy;
 }
 
-/** Compact 的样本和线路状态独立于 Responses。读不到历史统计时保持未知，不把零成功率当作空值。 */
-function stats(p: Offer, compact: boolean) {
-  const samples = (compact ? p.compact_samples : p.samples) ?? 0;
-  const success = compact ? p.compact_success_bps : p.success_bps;
-  const state = compact ? p.compact_availability : p.availability;
-  const available = compact ? p.compact_available : p.available;
+/** 只比较本次入口的样本和线路状态。缺少某协议的统计时保持未知，不借用 Responses，也不把零成功率当作空值。 */
+function stats(p: Offer, endpoint: OfferEndpoint) {
+  const prefix = endpoint === "responses" ? "" : (`${endpoint}_` as const);
+  const samples = p[`${prefix}samples` as const] ?? 0;
+  const success = p[`${prefix}success_bps` as const];
+  const state = p[`${prefix}availability` as const];
+  const available = p[`${prefix}available` as const];
   // 旧接口只有布尔值。不能把 false 猜成明确缺少型号，以免未经允许在预览中切到更贵的商家。
   const availability =
     state ??
@@ -42,7 +43,7 @@ function stats(p: Offer, compact: boolean) {
   return {
     samples,
     success,
-    latency: compact ? p.compact_latency_ms : p.latency_ms,
+    latency: p[`${prefix}latency_ms` as const],
     availability,
     measured: samples >= 5 && success != null,
   };
@@ -69,12 +70,12 @@ export function rankOffers(
   routing: Routing,
   model: string,
   output: number,
-  compact: boolean,
+  endpoint: OfferEndpoint,
 ) {
   const rule = routing.rules.find((item) => item.model === model);
   const ids = rule?.providers.length ? rule.providers : routing.providers;
   const rows = offers
-    .filter((p) => !compact || p.compact)
+    .filter((p) => endpoint !== "compact" || p.compact)
     .map((p) => {
       const amount = estimate(p, p.context_limit, 0, output);
       const priority = ids.indexOf(p.provider);
@@ -88,7 +89,7 @@ export function rankOffers(
               : rule?.max_output && Number(p.output) > rule.max_output
                 ? "超过输出单价上限"
                 : "";
-      return { p, amount, excluded, priority, ...stats(p, compact) };
+      return { p, amount, excluded, priority, ...stats(p, endpoint) };
     });
   return rows.sort((a, b) => {
     if (!!a.excluded !== !!b.excluded) return a.excluded ? 1 : -1;
@@ -123,6 +124,8 @@ export function skippedText(reason: string) {
       return "暂无可用线路";
     case "missing":
       return "不支持该模型或接口";
+    case "protocol":
+      return "无法完整保留工具或参数";
     case "error":
       return "目录预检失败";
     default:

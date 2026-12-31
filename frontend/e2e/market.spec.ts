@@ -117,8 +117,9 @@ test("同价按编号选择，忽略未订阅报价，窄屏可用键盘筛选 C
   await page
     .getByRole("button", { name: "demo-long", exact: true })
     .press("Enter");
-  await expect(page.locator(".comparison select")).toHaveValue("demo-long");
-  await expect(page.locator(".comparison select")).toBeFocused();
+  const picker = page.getByRole("combobox", { name: "模型", exact: true });
+  await expect(picker).toHaveValue("demo-long");
+  await expect(picker).toBeFocused();
   await page.getByRole("button", { name: "切换主题" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   for (const width of [320, 390, 820, 880, 1280]) {
@@ -205,4 +206,214 @@ test("已有密钥单独切换到自动比价，完整保留模型范围和额�
   await modal.locator("button[type=submit]").click();
   await expect(modal).toHaveCount(0);
   expect(changes).toBe(1);
+});
+
+/** 两家刻意使用相反的质量排序。没有上报新接口的第三家不能套用 Responses 样本。 */
+const sampleByEndpoint = offers.map((offer) => {
+  const north = offer.provider === "north";
+  const normal = {
+    ...offer,
+    availability: "available",
+    samples: 10,
+    success_bps: north ? 6000 : 10000,
+    latency_ms: 115,
+  };
+  return offer.provider === "west"
+    ? normal
+    : {
+        ...normal,
+        compact_availability: "available",
+        compact_samples: 8,
+        compact_success_bps: 8750,
+        compact_latency_ms: 440,
+        chat_availability: "available",
+        chat_samples: 8,
+        chat_success_bps: north ? 10000 : 7500,
+        chat_latency_ms: north ? 62 : 95,
+        messages_availability: "available",
+        messages_samples: 6,
+        messages_success_bps: north ? 0 : 8333,
+        messages_latency_ms: north ? null : 210,
+      };
+});
+
+test("入口协议独立排序和预检，切换后清除旧结果，Compact 仅限 Responses", async ({
+  page,
+}) => {
+  await profile(page);
+  await page.route("**/api/market", (route) =>
+    route.fulfill({ json: { providers, offers: sampleByEndpoint } }),
+  );
+  const checks: unknown[] = [];
+  await page.route("**/api/market/compare", (route) => {
+    const params = route.request().postDataJSON();
+    checks.push(params);
+    // 模拟网关识别到首选商家无法完整保留工具调用。预检结果可覆盖本地推算，仅对当前入口生效。
+    return route.fulfill({
+      json: params.compact
+        ? { provider: "north", price_id: 2, maximum: 28000 }
+        : {
+            provider: "south",
+            price_id: 3,
+            maximum: 28000,
+            skipped: [{ provider: "north", reason: "protocol" }],
+          },
+    });
+  });
+  await page.goto("/app/#providers?model=ts-demo&protocol=chat");
+  const protocol = page.getByRole("combobox", { name: "入口协议" });
+  const compact = page.getByRole("switch", { name: "仅比较 Compact" });
+  const verify = page.getByRole("button", { name: "核对可用报价" });
+  const north = page.getByRole("row").filter({ hasText: "北辰算力" });
+  const winner = page.locator(".winner");
+  await expect(protocol).toHaveValue("chat");
+  await expect(compact).toBeDisabled();
+  await page.getByRole("radio", { name: "质量优先" }).press("Space");
+  await expect(winner).toContainText("北辰算力");
+  await expect(north).toContainText("100% · 62 ms");
+  await expect(
+    page.getByRole("row").filter({ hasText: "西岸数据" }),
+  ).toContainText("暂无样本");
+  await verify.click();
+  await expect(winner).toContainText("南星模型");
+  await expect(page.locator(".compareNotice")).toContainText(
+    "Chat Completions",
+  );
+  await expect(north).toContainText("无法完整保留工具或参数");
+
+  await protocol.selectOption("messages");
+  await expect(page.locator(".compareNotice")).toHaveCount(0);
+  await expect(compact).toBeDisabled();
+  await expect(north).toContainText("0% · —");
+  await expect(winner).toContainText("南星模型");
+  await verify.click();
+  await expect(page.locator(".compareNotice")).toContainText("Messages");
+  await protocol.selectOption("responses");
+  await expect(north).toContainText("60% · 115 ms");
+  const limit = page.getByLabel("最大输出 Token");
+  await limit.fill("120");
+  await compact.press("Space");
+  await expect(limit).toBeDisabled();
+  await expect(north).toContainText("87.5% · 440 ms");
+  await verify.click();
+  await expect(page.locator(".compareNotice")).toContainText(
+    "Responses Compact",
+  );
+  await protocol.selectOption("chat");
+  await expect(compact).not.toBeChecked();
+  await expect(limit).toHaveValue("120");
+  await expect(limit).toBeEnabled();
+  const common = {
+    model: "ts-demo",
+    output: 4000,
+    routing: expect.objectContaining({ strategy: "quality" }),
+  };
+  expect(checks).toEqual([
+    { ...common, compact: false, protocol: "chat" },
+    { ...common, compact: false, protocol: "messages" },
+    { ...common, compact: true },
+  ]);
+});
+
+test("从广场带入的型号没有商家报价时不自动改选，浏览器前进后退还原各自协议", async ({
+  page,
+}) => {
+  await profile(page);
+  await page.route("**/api/market", (route) =>
+    route.fulfill({
+      json: {
+        providers,
+        offers: sampleByEndpoint.map((offer) => ({
+          ...offer,
+          chat_availability:
+            offer.provider === "north" ? "missing" : "available",
+          messages_availability:
+            offer.provider === "north" ? "unavailable" : "available",
+        })),
+      },
+    }),
+  );
+  await page.goto("/app/#providers?model=unlisted&protocol=unknown");
+  const protocol = page.getByRole("combobox", { name: "入口协议" });
+  const model = page.getByRole("combobox", { name: "模型", exact: true });
+  const winner = page.locator(".winner");
+  await expect(model).toHaveValue("");
+  await expect(winner).toContainText("暂无商家报价");
+  await expect(
+    page.getByRole("button", { name: "创建比价密钥" }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "核对可用报价" }),
+  ).toBeDisabled();
+  await expect(protocol).toHaveValue("responses");
+  await page.goto("/app/#providers?model=ts-demo&protocol=chat");
+  await expect(protocol).toHaveValue("chat");
+  await expect(winner).toContainText("南星模型");
+  await page.goto("/app/#providers?model=ts-demo&protocol=messages");
+  await expect(protocol).toHaveValue("messages");
+  await expect(winner).toContainText("未允许切换");
+  await page.goBack();
+  await expect(protocol).toHaveValue("chat");
+  await expect(model).toHaveValue("ts-demo");
+  await page.goForward();
+  await expect(protocol).toHaveValue("messages");
+  await page.getByRole("button", { name: "切换主题" }).click();
+  for (const width of [320, 390, 768, 880, 1024, 1221, 1280]) {
+    await page.setViewportSize({ width, height: 820 });
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+      "协议控件视口 " + width,
+    ).toBeLessThanOrEqual(width);
+  }
+});
+
+test("切换协议立即中止旧预检，即使迟到的结果属于同一型号和商家也不复用", async ({
+  page,
+}) => {
+  await profile(page);
+  await page.route("**/api/market", (route) =>
+    route.fulfill({ json: { providers, offers: sampleByEndpoint } }),
+  );
+  // 两次查询具有相同金额和报价版本，单看型号、价格或商家无法判断响应属于哪个协议。
+  let release!: () => void;
+  const slow = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/market/compare", async (route) => {
+    const { model, protocol } = route.request().postDataJSON();
+    expect(model).toBe("demo-long");
+    if (protocol === "messages") await slow;
+    await route.fulfill({
+      json: {
+        provider: "south",
+        price_id: 5,
+        maximum: 28000,
+        reason: protocol === "messages" ? "fallback" : "price",
+      },
+    });
+  });
+  await page.goto("/app/#providers?model=demo-long&protocol=messages");
+  await expect(
+    page.getByRole("combobox", { name: "模型", exact: true }),
+  ).toHaveValue("demo-long");
+  const verify = page.getByRole("button", { name: "核对可用报价" });
+  const started = page.waitForRequest("**/api/market/compare");
+  const aborted = page.waitForEvent("requestfailed", (req) =>
+    req.url().endsWith("/market/compare"),
+  );
+  try {
+    await verify.click();
+    await started;
+    await page.getByRole("combobox", { name: "入口协议" }).selectOption("chat");
+    await aborted;
+    await verify.click();
+    await expect(page.locator(".compareNotice")).toContainText(
+      "Chat Completions",
+    );
+  } finally {
+    release();
+  }
+  await expect(page.locator(".winner")).toContainText(
+    "核对时可用 · 预留金额最低",
+  );
 });

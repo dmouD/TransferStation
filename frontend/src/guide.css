@@ -1,0 +1,71 @@
+/* 基址选择与指南保持同一交互。身份始终通过环境变量填写，切换客户端不触发真实请求。 */
+.baseSwitch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  line-height: 1.45;
+}
+.baseSwitch button {
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--sub);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.baseSwitch button[aria-pressed="true"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+.baseSwitch button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.versionSwitch {
+  width: fit-content;
+  gap: 3px;
+  background: var(--panel);
+  padding: 3px;
+  border-radius: var(--control-radius);
+  margin-top: 12px;
+}
+.versionSwitch button {
+  font-size: 14px;
+  min-height: 32px;
+  padding: 3px 12px;
+  border-radius: var(--control-radius);
+}
+.versionSwitch button[aria-pressed="true"] {
+  background: var(--surface);
+  box-shadow: 0 1px 3px #0001;
+}
+#guide .clientNav {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  width: min(100%, 800px);
+}
+#guide .clientNav::before {
+  width: calc((100% - 8px) / 6);
+}
+#guide .clientNav button {
+  padding-inline: 2px;
+}
+@media (max-width: 940px) {
+  #guide .clientNav {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  #guide .clientNav::before {
+    display: none;
+  }
+  #guide .clientNav button[aria-pressed="true"] {
+    background: var(--surface);
+    box-shadow: var(--shadow);
+  }
+}
+@media (max-width: 390px) {
+  #guide .clientNav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

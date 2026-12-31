@@ -1,0 +1,229 @@
+/* 首页缩短介绍区，在常用笔记本首屏留出型号预览和广场入口。插画只作装饰，
+   小屏隐藏后仍保留基址、复制、注册及指南入口，键盘阅读顺序与文档保持一致。 */
+.site.home .hero {
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 14px;
+  padding-block: clamp(18px, 1.9vw, 30px);
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.home .hero .intro {
+  min-width: 0;
+  padding: 0;
+}
+.home .hero h1 {
+  font-size: clamp(32px, 3.9vw, 54px);
+  letter-spacing: -0.048em;
+  margin: 10px 0;
+  text-wrap: balance;
+}
+.home .hero h1 em {
+  display: inline-block;
+  color: var(--accent);
+  background: none;
+  -webkit-text-fill-color: currentColor;
+}
+.home .hero .eyebrow {
+  padding: 0;
+  background: none;
+  border: 0;
+  font-size: 12px;
+}
+.home .hero p {
+  font-size: 15px;
+  line-height: 1.75;
+}
+.home .hero .endpoint {
+  margin: 14px 0 0;
+  border-radius: var(--radius);
+  max-width: 100%;
+}
+.home .hero .actions {
+  margin-top: 16px;
+}
+.home .hero .actions a {
+  font-size: 14px;
+  min-height: 38px;
+  padding: 8px 16px;
+}
+.home .hero .art {
+  height: auto;
+  max-height: 292px;
+}
+/* 按实际在售数量均分一到三列。型号链接整块可聚焦，长 ID 保留完整文本供读屏和复制。 */
+.modelPreview {
+  padding-top: 12px;
+}
+.previewHeader,
+.previewHeader a,
+.previewModel,
+.previewRates {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.previewHeader {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.previewHeader h2 {
+  font-size: 21px;
+  letter-spacing: -0.025em;
+}
+.home .previewHeader a {
+  min-height: 40px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent);
+  border-radius: var(--control-radius);
+}
+.modelPreview p {
+  font-size: 13px;
+}
+.modelPreview ul {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  padding: 0;
+  list-style: none;
+  gap: 14px;
+  margin: 14px 0 0;
+}
+.modelPreview li a {
+  height: 100%;
+  display: grid;
+  align-content: start;
+  gap: 11px;
+  padding: 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.modelPreview li a:is(:hover, :focus-visible) {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+}
+.previewModel {
+  min-width: 0;
+}
+.previewModel strong {
+  font-weight: 620;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.previewModel svg {
+  flex: none;
+  color: var(--accent);
+}
+.previewModel svg:last-child {
+  margin-left: auto;
+  color: var(--sub);
+}
+.previewRates {
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--sub);
+  gap: 4px 18px;
+  overflow-wrap: anywhere;
+}
+.previewRates b {
+  color: var(--ink);
+  font-weight: 550;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .modelPreview li a {
+    transition: border-color var(--motion-fast);
+  }
+  .previewModel svg:last-child {
+    transition: transform var(--motion-fast) var(--ease-out);
+  }
+  .modelPreview a:is(:hover, :focus-visible) .previewModel svg:last-child {
+    transform: translate(2px, -2px);
+  }
+}
+@media (max-width: 890px) {
+  .site.home .hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .home .hero .art,
+  .home .hero::before {
+    display: none;
+  }
+  .home .hero h1 {
+    font-size: clamp(27px, 5.9vw, 42px);
+  }
+  .home .hero p {
+    font-size: 14px;
+    text-wrap: pretty;
+  }
+  .home .hero p br {
+    display: none;
+  }
+  .modelPreview ul {
+    grid-auto-flow: row;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .modelPreview li a {
+    padding: 14px 16px;
+    gap: 7px;
+  }
+}
+@media (max-width: 520px) {
+  .publicSite .header nav {
+    gap: 0;
+    width: 100%;
+    justify-content: space-between;
+  }
+  .publicSite .header nav a {
+    padding: 6px 5px;
+    white-space: nowrap;
+    font-size: 13px;
+  }
+  .home .hero .actions {
+    gap: 8px;
+  }
+  .home .hero .actions a {
+    padding-inline: 10px;
+  }
+  .home .hero .eyebrow {
+    font-size: 10px;
+  }
+}
+@media (min-width: 891px) and (max-height: 820px) {
+  .site.home .hero {
+    padding-block: 16px;
+  }
+  .home .hero .art {
+    max-height: 252px;
+  }
+  .home .hero h1 {
+    font-size: clamp(32px, 3.45vw, 46px);
+  }
+  .home .hero .endpoint {
+    padding-block: 7px;
+  }
+  .home .hero .actions {
+    margin-top: 12px;
+  }
+}
+@media (max-width: 680px) {
+  .docsLayout .docsNav {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .endpoint .baseSwitch {
+    gap: 7px;
+  }
+  .endpoint .baseSwitch button {
+    font-size: 11px;
+  }
+}
+@media (max-width: 390px) {
+  .endpoint .baseSwitch {
+    gap: 2px 5px;
+  }
+  .home .hero .endpoint {
+    gap: 6px;
+    padding-inline: 9px;
+  }
+}

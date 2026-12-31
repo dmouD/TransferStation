@@ -158,6 +158,15 @@ func respond(h handler) gin.HandlerFunc {
 			log.Printf("请求失败 path=%s type=%T code=%s", c.FullPath(), err, code)
 			f = fault{500, "服务暂时不可用"}
 		}
+		if messagesClient(c) {
+			// Claude SDK 依赖 Messages 的 error.type 分类。只映射本站可公开的信息，不引用上游正文。
+			kind := map[int]string{400: "invalid_request_error", 401: "authentication_error", 403: "permission_error", 404: "not_found_error", 409: "invalid_request_error", 413: "request_too_large", 415: "invalid_request_error", 429: "rate_limit_error", 503: "overloaded_error"}[f.status]
+			if kind == "" {
+				kind = "api_error"
+			}
+			c.AbortWithStatusJSON(f.status, gin.H{"type": "error", "error": gin.H{"type": kind, "message": f.message}, "request_id": c.Writer.Header().Get("X-Request-Id")})
+			return
+		}
 		c.AbortWithStatusJSON(f.status, gin.H{"error": gin.H{"message": f.message, "type": "request_error", "code": f.status}})
 	}
 }
@@ -193,6 +202,8 @@ func (s *Server) API() *gin.Engine {
 	r.POST("/api/auth/:action", respond(s.auth))
 	r.GET("/v1/models", respond(s.gateway))
 	r.POST("/v1/responses", respond(s.gateway))
+	r.POST("/v1/chat/completions", respond(s.gateway))
+	r.POST("/v1/messages", respond(s.gateway))
 	r.POST("/v1/responses/compact", respond(s.gateway))
 	u := r.Group("/api", respond(s.session))
 	u.GET("/me", respond(s.me))

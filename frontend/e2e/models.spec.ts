@@ -42,6 +42,7 @@ test("缓存从输入中扣除，按整笔微元比较价格，配置链接保�
   await first.getByRole("link", { name: "配置" }).click();
   await expect(page.getByLabel("示例模型")).toHaveValue("team/demo-small");
   await expect(page.locator("pre")).toContainText('model = "team/demo-small"');
+  await expect(page.locator("pre")).toContainText('web_search = "disabled"');
   await page.getByRole("link", { name: "Python SDK" }).click();
   await expect(page.locator("pre")).toContainText('model="team/demo-small"');
   await page.getByLabel("示例模型").selectOption("demo-large");
@@ -50,6 +51,63 @@ test("缓存从输入中扣除，按整笔微元比较价格，配置链接保�
   await page.goto("/guide/curl/?model=removed");
   await expect(page.getByLabel("示例模型")).toContainText("原模型未开放");
   await expect(page.locator("pre")).toContainText("MODEL_ID");
+  // 换教程时不能把已下架型号悄悄替换成目录第一项，重新选择后才能进入试调。
+  await page.getByRole("link", { name: "OpenCode" }).click();
+  await expect(page).toHaveURL(/\/guide\/opencode\/\?model=removed$/);
+  await expect(page.getByLabel("示例模型")).toHaveValue("");
+  await expect(page.locator("pre")).toContainText("station/MODEL_ID");
+  const trial = page.getByRole("link", { name: "在线试调" });
+  await expect(trial).toHaveCount(0);
+  await page.getByLabel("示例模型").selectOption("team/demo-small");
+  await expect(trial).toHaveAttribute(
+    "href",
+    "/app/#playground?model=team%2Fdemo-small&protocol=chat",
+  );
+});
+
+test("公开目录尚未返回时切换教程，保留原始型号但不生成未核实的配置", async ({
+  page,
+}) => {
+  // 只阻塞第一个页面的目录。新页面使用相同的虚构价格，首项与请求型号不同。
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    "**/api/public",
+    async (route) => {
+      await pending;
+      await route.fallback();
+    },
+    { times: 1 },
+  );
+  try {
+    await page.goto("/guide/claude-code/?model=team%2Fdemo-small");
+    const link = page.getByRole("link", { name: "OpenCode" });
+    await expect(link).toHaveAttribute(
+      "href",
+      "/guide/opencode/?model=team%2Fdemo-small",
+    );
+    await expect(page.locator("pre")).toContainText("MODEL_ID");
+    await expect(page.getByRole("link", { name: "在线试调" })).toHaveCount(0);
+    await link.click();
+  } finally {
+    release();
+  }
+  await expect(page.getByLabel("示例模型")).toHaveValue("team/demo-small");
+  await expect(page.locator("pre")).toContainText("station/team/demo-small");
+});
+
+test("无效型号不进入新教程的地址、示例或计费入口", async ({ page }) => {
+  await page.goto(
+    "/guide/claude-code/?model=" + encodeURIComponent("no space"),
+  );
+  await expect(page.getByLabel("示例模型")).toHaveValue("");
+  await page.getByRole("link", { name: "OpenCode" }).click();
+  await expect(page).toHaveURL(/\/guide\/opencode\/\?model=$/);
+  await expect(page.getByLabel("示例模型")).toHaveValue("");
+  await expect(page.locator("pre")).toContainText("MODEL_ID");
+  await expect(page.getByRole("link", { name: "在线试调" })).toHaveCount(0);
 });
 
 test("受限密钥清空后必须明确选择全部，保存时只提交模型范围", async ({

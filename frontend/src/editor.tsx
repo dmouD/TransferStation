@@ -1,0 +1,279 @@
+/** 业务表单使用字段清单，避免把管理视图里只读的成本、用户身份或历史状态原样提交给后端。 */
+import { useState } from "react";
+import {
+  App,
+  Button,
+  Form,
+  Input,
+  InputNumber,
+  Modal,
+  Radio,
+  Select,
+  Switch,
+} from "antd";
+import { api, decimal, micros, type Row } from "./api";
+import { CopyButton } from "./common";
+import { defaultRouting, draftRouting, validateRouting } from "./routing";
+import { RoutingEditor } from "./routingEditor";
+
+import type { Action } from "./forms";
+
+/** 一次性凭证不写入 URL 或 Web Storage。关闭时主动清除父组件中的明文。 */
+function Secret({ value, clear }: { value: string; clear: () => void }) {
+  return (
+    <Modal
+      className="editorDialog"
+      transitionName=""
+      open={!!value}
+      onCancel={clear}
+      title="请立即保存"
+      destroyOnHidden
+      footer={
+        <Button type="primary" onClick={clear}>
+          我已保存
+        </Button>
+      }
+    >
+      <p>以下内容仅展示一次。关闭后无法再次查看，请妥善保管。</p>
+      <Input.TextArea
+        readOnly
+        autoSize={{ minRows: 2, maxRows: 10 }}
+        value={value}
+      />
+      <CopyButton text={value} />
+    </Modal>
+  );
+}
+
+/** 资金和发码操作禁用重复提交。接口不可用时保留输入，只有确认成功才丢弃敏感数据。 */
+export function Editor({
+  action,
+  close,
+  refresh,
+  prices,
+}: {
+  action: Action;
+  close: () => void;
+  refresh: () => void;
+  prices: Row[];
+}) {
+  const [busy, setBusy] = useState(false),
+    [secret, setSecret] = useState("");
+  const { message } = App.useApp();
+  // “全部”必须显式选择。清空多选框不能把受限密钥意外升级为可调用全部模型。
+  const [models, setModels] = useState(action.modelScope ?? []);
+  const [limited, setLimited] = useState(models.length > 0);
+  const [market, setMarket] = useState(action.initial?.market === true);
+  const [draft, setDraft] = useState(() => draftRouting(action.routing));
+  const policy =
+    market && action.modelScope ? validateRouting(draft) : undefined;
+  const live = new Set(prices.map((row) => String(row.model)));
+  const available = Array.from(
+    new Set([...live, ...(action.modelScope ?? [])]),
+  );
+  const values: Row = {};
+  for (const [name, , kind] of action.fields) {
+    const val = action.initial?.[name];
+    if (val != null) values[name] = kind === "money" ? decimal(val) : val;
+    else if (kind === "bool") values[name] = false;
+  }
+  const submit = async (form: Row) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const body: Record<string, unknown> = { ...action.extra };
+      if (action.modelScope) {
+        if (limited && !models.length) throw new Error("请至少选择一个模型");
+        body.models = limited ? models : [];
+        // 仅在主动切换计费模式时提交，旧表单或另一窗口调整权限不会重置已选模式。
+        if (
+          market !== (action.initial?.market === true) ||
+          (action.path === "account/create" && market)
+        )
+          body.market = market;
+        // 只改模型或暂时切回标准价都不重写原规则。所有权限编辑均携带当时看到的版本，
+        // 由服务端拒绝另一窗口已提交的旧快照。冲突后保留表单，用户可关闭并刷新后重试。
+        const revision = action.initial?.routing_revision;
+        if (
+          action.path === "account/key-models" &&
+          typeof revision === "number" &&
+          Number.isSafeInteger(revision)
+        )
+          body.routing_revision = revision;
+        if (policy) {
+          if (!policy.routing) throw new Error(policy.error);
+          const creating = action.path === "account/create";
+          const changed = creating
+            ? !defaultRouting(policy.routing)
+            : JSON.stringify(policy.routing) !== JSON.stringify(action.routing);
+          if (changed) {
+            body.routing = policy.routing;
+            if (!creating && body.routing_revision == null)
+              throw new Error("未取得路由版本，请关闭并刷新密钥列表");
+          }
+        }
+      }
+      for (const [name, , type] of action.fields) {
+        const v = form[name];
+        if (v == null || v === "") continue;
+        body[name] = type === "money" ? micros(v) : v;
+      }
+      const res = await api<{ secret?: string; codes?: string[] }>(
+        action.path,
+        body,
+      );
+      const text = res.secret || res.codes?.join("\n");
+      if (text) setSecret(text);
+      else {
+        message.success("操作成功");
+        close();
+      }
+      refresh();
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (secret)
+    return (
+      <Secret
+        value={secret}
+        clear={() => {
+          setSecret("");
+          close();
+        }}
+      />
+    );
+  return (
+    <Modal
+      open
+      className="editorDialog"
+      transitionName=""
+      title={action.title}
+      footer={null}
+      onCancel={close}
+      mask={{ closable: false }}
+      closable={!busy}
+      keyboard={!busy}
+    >
+      {action.description && <p>{action.description}</p>}
+      <Form layout="vertical" initialValues={values} onFinish={submit}>
+        {action.fields.map(([name, label, kind, optional]) => (
+          <Form.Item
+            key={name}
+            name={name}
+            label={label}
+            valuePropName={kind === "bool" ? "checked" : "value"}
+            rules={[
+              {
+                required: kind !== "bool" && !optional,
+                message: "请填写" + label,
+              },
+            ]}
+          >
+            {kind === "int" ? (
+              <InputNumber min={0} precision={0} style={{ width: "100%" }} />
+            ) : kind === "bool" ? (
+              <Switch />
+            ) : kind === "password" ? (
+              <Input.Password />
+            ) : kind === "long" ? (
+              <Input.TextArea rows={3} />
+            ) : Array.isArray(kind) ? (
+              <Select
+                options={kind.map((value) => ({
+                  value,
+                  label:
+                    (
+                      {
+                        invite: "仅限邀请",
+                        open: "开放注册",
+                        closed: "关闭注册",
+                      } as Record<string, string>
+                    )[value] || value,
+                }))}
+              />
+            ) : (
+              <Input inputMode={kind === "money" ? "decimal" : "text"} />
+            )}
+          </Form.Item>
+        ))}
+        {action.modelScope && (
+          <>
+            <Form.Item
+              label="计费方式"
+              extra={
+                market
+                  ? "只使用已订阅商家。没有合格报价时停止调用，续聊沿用原商家和原线路。"
+                  : "按模型价格页的标准价结算，商家订阅不会影响此密钥。"
+              }
+            >
+              <Radio.Group
+                value={market}
+                onChange={(e) => setMarket(e.target.value)}
+              >
+                <Radio value={false}>平台标准价</Radio>
+                <Radio value={true}>跨商家自动比价</Radio>
+              </Radio.Group>
+            </Form.Item>
+            <Form.Item
+              label="模型权限"
+              extra={
+                limited
+                  ? "按完整模型 ID 授权，最多 100 个。下架期间无法调用。"
+                  : "包含以后新上架的模型。"
+              }
+            >
+              <Radio.Group
+                value={limited}
+                onChange={(e) => setLimited(e.target.value)}
+              >
+                <Radio value={false}>全部开放模型</Radio>
+                <Radio value={true}>指定模型</Radio>
+              </Radio.Group>
+            </Form.Item>
+            {limited && (
+              <Form.Item label="允许调用的模型" required>
+                <Select
+                  mode="multiple"
+                  aria-label="允许调用的模型"
+                  value={models}
+                  onChange={setModels}
+                  maxCount={100}
+                  placeholder="搜索并选择模型"
+                  notFoundContent="没有可选模型"
+                  options={available.map((value) => ({
+                    value,
+                    label: live.has(value) ? value : value + "（已下架）",
+                  }))}
+                />
+              </Form.Item>
+            )}
+            {policy && (
+              <RoutingEditor
+                value={draft}
+                onChange={setDraft}
+                models={limited ? models : available}
+                error={policy.error}
+              />
+            )}
+          </>
+        )}
+        <div className="end">
+          <Button disabled={busy} onClick={close}>
+            取消
+          </Button>
+          <Button
+            htmlType="submit"
+            loading={busy}
+            type="primary"
+            danger={action.danger}
+          >
+            确认{action.title}
+          </Button>
+        </div>
+      </Form>
+    </Modal>
+  );
+}

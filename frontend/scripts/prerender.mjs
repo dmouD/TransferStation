@@ -30,8 +30,12 @@ const loader = await createServer({
 });
 try {
   const { renderPages } = await loader.ssrLoadModule("/src/prerender.tsx");
-  const template = await readFile("dist/index.html", "utf8");
-  for (const [name, html] of renderPages(template, base.origin, site)) {
+  // 两个入口都由 Vite 注入对应的脚本、样式和预加载链接，不能从公开模板复制账户壳。
+  const templates = {
+    site: await readFile("dist/index.html", "utf8"),
+    account: await readFile("dist/app/index.html", "utf8"),
+  };
+  for (const [name, html] of renderPages(templates, base.origin, site)) {
     const path = join("dist", name);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, html);

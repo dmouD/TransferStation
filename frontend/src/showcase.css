@@ -1,0 +1,939 @@
+/* 公开模型广场与报价详情共用主题和价格排版。 */
+.site .showcase {
+  scroll-margin-top: 128px;
+  padding: 8px 0 0;
+  font-size: 14px;
+}
+.showcaseHeading,
+.showcaseTools,
+.showcaseFilter,
+.showcaseSearch,
+.showcaseName,
+.showcaseProtocols,
+.showcaseLimits,
+.showcaseUnit,
+.showcaseActions,
+.showcaseDialogTitle,
+.showcaseVendor,
+.showcaseGuides {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.showcase :is(a, button),
+.showcaseActions span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: var(--control-radius);
+}
+.showcase button,
+.showcaseTools :is(select, input) {
+  color: inherit;
+  font: inherit;
+  border: 0;
+  background: none;
+  min-width: 0;
+  padding: 0;
+}
+.showcase button {
+  cursor: pointer;
+  min-height: 32px;
+}
+.showcaseHeading {
+  flex-wrap: wrap;
+}
+.showcaseHeading span,
+.showcaseTools,
+.showcaseActions,
+.showcaseUnit,
+.showcaseLimits,
+.showcaseGuides,
+.showcaseDialog p,
+.marketResults .showcaseNote {
+  font-size: 13px;
+  color: var(--sub);
+}
+.showcase .showcaseHeading a {
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 13px;
+  min-height: 34px;
+}
+.showcaseSearch,
+.showcaseFilter {
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+}
+.showcaseFilter {
+  padding: 3px;
+  gap: 2px;
+  background: var(--panel);
+}
+.showcaseFilter button {
+  padding-inline: 13px;
+  gap: 0;
+  white-space: pre;
+  font-weight: 550;
+  border-radius: calc(var(--control-radius) - 2px);
+}
+.showcaseFilter button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 1px 4px #1218281a;
+}
+.showcaseSearch {
+  margin-left: auto;
+  padding-inline: 12px;
+  flex: 0 1 270px;
+  min-width: 0;
+}
+.showcaseSearch input {
+  flex: 1;
+  color: var(--ink);
+  outline: none;
+}
+.showcaseSearch input::placeholder {
+  color: var(--sub);
+}
+.showcaseSearch:focus-within,
+.showcase select:focus-visible,
+.showcaseCard:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.showcaseGrid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.showcaseCard,
+.showcaseEmpty,
+.showcaseDialog {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.showcaseCard {
+  padding: clamp(14px, 1.3vw, 18px);
+  display: flex;
+  flex-direction: column;
+  scroll-margin-top: 132px;
+}
+.showcaseCard:is(:hover, :focus-within) {
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
+}
+.showcaseName > svg {
+  flex: none;
+  box-sizing: content-box;
+  color: var(--accent);
+  background: var(--tint);
+  border-radius: var(--control-radius);
+  padding: 7px;
+}
+.showcase h3,
+.showcaseUnit b,
+.showcaseOffers li {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.showcase h3 {
+  line-height: 1.42;
+  font-size: 17px;
+  font-weight: 640;
+  letter-spacing: -0.02em;
+}
+/* 反馈浮在复制图标上方，长 ID 换行时不会因按钮内容切换而反复重排。 */
+.showcaseName .copyCode,
+.showcaseDialogTitle button {
+  flex: 0 0 32px;
+  margin-left: auto;
+  color: var(--sub);
+  position: relative;
+}
+.showcaseName .copyCode svg {
+  display: block;
+}
+.showcaseName .copyCode span:empty {
+  display: none;
+}
+.showcaseName .copyCode span:not(:empty) {
+  position: absolute;
+  inset: auto 0 calc(100% + 4px) auto;
+  padding: 4px 9px;
+  background: var(--ink);
+  color: var(--surface);
+  font-size: 12px;
+  border-radius: var(--control-radius);
+  white-space: nowrap;
+}
+.showcaseProtocols {
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-block: 10px 6px;
+  font-size: 12px;
+  color: var(--sub);
+}
+.showcaseProtocols span {
+  background: var(--panel);
+  border-radius: 5px;
+  padding: 2px 6px;
+}
+.showcaseStatus {
+  margin-left: auto;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.showcaseStatus[data-available="true"] {
+  color: var(--safe);
+}
+.showcaseStatus::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 6px 2px 0;
+  border-radius: 50%;
+  background: currentColor;
+}
+.showcaseLimits {
+  flex-wrap: wrap;
+  gap: 2px 18px;
+  margin-bottom: 12px;
+}
+.showcaseLimits b,
+.showcaseUnit b {
+  font-weight: 550;
+  color: var(--ink);
+}
+.showcaseUnit {
+  margin-top: auto;
+  gap: 8px;
+  padding: 10px 0 6px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.showcaseUnit b {
+  white-space: normal;
+  font-size: 13px;
+}
+.showcaseDialog .showcaseUnit {
+  justify-content: space-between;
+}
+/* 单价可能保留到百万分之一元。仅在整列放不下时换行，不截断金额小数位。 */
+.showcaseRates {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin: 0;
+}
+.showcaseRates > div {
+  display: block;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.showcaseRates dt {
+  font-size: 12px;
+}
+.showcaseRates dd {
+  margin-top: 2px;
+  font-size: 16px;
+  font-weight: 620;
+  line-height: 1.4;
+}
+.showcaseActions {
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+.showcaseActions span {
+  margin-right: auto;
+}
+.showcaseActions button,
+.showcase button.showcaseMore {
+  color: var(--accent);
+  background: var(--tint);
+  padding: 0 9px;
+  font-weight: 550;
+}
+.showcase
+  :is(.showcaseFilter button, .copyCode, .showcaseDialogTitle button):hover {
+  color: var(--accent);
+  background-color: var(--hover);
+}
+.showcase :is(.showcaseMore, .showcaseActions button):hover {
+  background-color: color-mix(in srgb, var(--accent) 17%, var(--surface));
+}
+.showcase :is(.showcaseHeading, .showcaseActions, .showcaseGuides) a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.showcase button.showcaseMore {
+  display: flex;
+  margin: 20px auto 0;
+  padding: 3px 18px;
+}
+.marketResults .showcaseNote {
+  margin-top: 16px;
+}
+.showcaseEmpty {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 12px;
+  min-height: 240px;
+  padding: 18px;
+  color: var(--sub);
+  text-align: center;
+}
+.showcaseEmpty button,
+.showcase .showcaseGuides a {
+  color: var(--accent);
+}
+@media (scripting: none) {
+  .showcaseEmpty span {
+    display: none;
+  }
+}
+
+/* 对话框只滚动报价区域所在的面板，避免长列表把背景页面也一起推走。 */
+body:has(.showcaseDialog[open]) {
+  overflow: hidden;
+}
+.showcaseDialog {
+  width: min(720px, 94vw);
+  max-height: min(820px, 92dvh);
+  padding: 0 clamp(16px, 3vw, 26px) 24px;
+  overscroll-behavior: contain;
+  box-shadow: 0 16px 64px #11172b26;
+}
+.showcaseDialog::backdrop {
+  background: #0b112b66;
+}
+.showcaseDialogTitle {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  padding-block: 16px 8px;
+}
+.showcaseGuides {
+  flex-wrap: wrap;
+  margin: -4px 0 15px;
+}
+.showcaseGuides a {
+  padding: 4px 8px;
+  background: var(--tint);
+}
+.showcaseOffers {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.showcaseOffers li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px 32px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+  align-items: center;
+}
+.showcaseOffers code {
+  color: var(--sub);
+  font-size: 12px;
+}
+.showcaseOffers .showcaseProtocols {
+  margin: 6px 0 0;
+}
+.showcaseDialog p {
+  margin: 16px 0 12px;
+}
+@media (max-width: 680px) {
+  .showcaseGrid,
+  .showcaseOffers li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .showcaseGrid {
+    gap: 12px;
+  }
+  .showcaseTools {
+    gap: 8px;
+  }
+
+  .showcaseSearch {
+    padding-inline: 8px;
+    gap: 5px;
+  }
+  .showcaseSearch input {
+    font-size: 16px;
+  }
+  .showcaseSearch input::placeholder {
+    font-size: 13px;
+  }
+  .showcaseCard {
+    padding: 16px;
+  }
+  .showcaseDialog {
+    max-width: 94vw;
+  }
+}
+@media (max-width: 440px) {
+  .showcaseGuides {
+    gap: 6px;
+  }
+  .showcaseGuides > span {
+    width: 100%;
+  }
+  .showcase .showcaseGuides a {
+    flex: 1 0 auto;
+    font-size: 12px;
+    padding-inline: 2px;
+    gap: 3px;
+  }
+}
+@media (max-width: 380px) {
+  .showcaseHeading {
+    gap: 6px;
+  }
+  .showcaseHeading :is(span, a),
+  .showcaseTools,
+  .showcaseActions,
+  .showcaseLimits {
+    font-size: 12px;
+  }
+  .showcaseActions {
+    gap: 7px;
+  }
+  .showcaseCard {
+    padding: 13px;
+  }
+}
+/* 独立广场使用与工作区相同的间距和主题色。桌面左侧保留筛选，
+   窄屏将低频规格折叠，主筛选、价格和试调在小屏仍可直接操作。 */
+.site.modelMarket {
+  width: min(1200px, 90%);
+  padding: 36px 0 56px;
+  min-height: 75vh;
+}
+.modelMarket .showcaseHeading h1 {
+  font-size: clamp(25px, 2.4vw, 32px);
+  font-weight: 690;
+  line-height: 1.28;
+  letter-spacing: -0.035em;
+}
+.showcaseHeading p {
+  font-size: 14px;
+  color: var(--sub);
+  margin: 8px 0 0;
+}
+.showcase .showcaseHeading a {
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.showcaseTools {
+  margin: 24px 0;
+}
+.showcaseSearch {
+  flex-basis: min(32vw, 380px);
+}
+.modelDirectory {
+  display: grid;
+  grid-template-columns: 204px minmax(0, 1fr);
+  align-items: start;
+  gap: 24px;
+}
+.marketFilters {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px;
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+}
+.marketFilters b {
+  font-weight: 600;
+}
+.marketFilterTitle,
+.marketProtocols,
+.marketFlags,
+.marketFilterTitle button,
+.marketResultsBar,
+.marketViews,
+.marketFlags label,
+.marketNotice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.marketFilterTitle {
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+  font-size: 14px;
+}
+.marketFilterTitle button {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--sub);
+}
+.marketFilterTitle button:hover,
+.marketNotice button {
+  color: var(--accent);
+}
+.marketProtocols,
+.marketFacets,
+.marketSelect,
+.marketFlags {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+.marketProtocols {
+  gap: 3px;
+}
+.marketProtocols b {
+  margin-bottom: 6px;
+}
+.marketProtocols button {
+  justify-content: flex-start;
+  padding-inline: 9px;
+  white-space: pre;
+  gap: 0;
+  color: var(--sub);
+}
+.marketProtocols button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--tint);
+  font-weight: 600;
+}
+.marketProtocols button[aria-pressed="false"]:hover {
+  background: var(--hover);
+}
+.filterDot {
+  margin-right: 9px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--sub) 65%, var(--line));
+}
+[aria-pressed="true"] .filterDot {
+  border: 4px solid currentColor;
+}
+.marketFacets {
+  gap: 16px;
+  margin-top: 20px;
+}
+.marketSelect {
+  gap: 8px;
+  min-width: 0;
+}
+.marketSelect select,
+.marketResultsBar select {
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  padding-inline: 9px;
+  height: 35px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+.marketFacets select:disabled {
+  opacity: 0.6;
+}
+.marketFlags label {
+  cursor: pointer;
+  min-height: 27px;
+}
+.marketFlags input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.marketFilters .marketRouting {
+  margin-top: 18px;
+  border-radius: 9px;
+  background: var(--tint);
+  color: var(--accent);
+  padding: 11px 8px;
+  gap: 9px;
+}
+.marketRouting span,
+.marketRouting small {
+  display: block;
+}
+.marketRouting small {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--sub);
+}
+.marketRouting:hover b {
+  text-decoration: underline;
+}
+.marketFilters :is(.filterReset, .filterExpand) {
+  display: none;
+}
+.marketResultsBar {
+  margin-bottom: 16px;
+  gap: 12px;
+}
+.marketResultsBar > span {
+  font-size: 14px;
+  font-weight: 550;
+  margin-right: auto;
+  white-space: nowrap;
+}
+.marketResultsBar select {
+  height: 36px;
+}
+.marketViews {
+  gap: 1px;
+  padding: 2px;
+  background: var(--panel);
+  border-radius: var(--control-radius);
+  border: 1px solid var(--line);
+}
+.marketViews button {
+  width: 32px;
+  min-height: 30px;
+  color: var(--sub);
+  border-radius: 5px;
+}
+.marketViews [aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: var(--shadow);
+}
+.marketNotice {
+  margin-bottom: 18px;
+  font-size: 13px;
+  color: var(--warning);
+}
+.marketResults .showcaseNote {
+  margin: 18px 0 0;
+  color: var(--sub);
+  font-size: 12px;
+}
+.showcase .modelTitle {
+  text-align: left;
+  min-height: 0;
+  word-break: break-word;
+  display: inline;
+  line-height: inherit;
+}
+.showcase .modelTitle:hover {
+  color: var(--accent);
+}
+.showcaseDialogTitle h3 {
+  margin-right: auto;
+}
+.showcaseDialogTitle button {
+  margin-left: 0;
+}
+.showcaseDialogTitle .copyCode {
+  flex: 0 0 auto;
+  font-size: 13px;
+  padding: 0 8px;
+  color: var(--accent);
+}
+.marketDetailActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.marketDetailActions .primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+}
+@media (max-width: 420px) {
+  .showcaseDialogTitle .copyCode {
+    padding: 0 2px;
+    font-size: 12px;
+  }
+  .marketDetailActions .action {
+    padding-inline: 9px;
+  }
+}
+.showcaseDialogTitle .copyCode span:empty {
+  display: none;
+}
+.showcase .showcaseGrid {
+  gap: 14px;
+}
+.showcaseGrid[data-view="list"] {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.showcaseGrid[data-view="list"] .showcaseCard {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  column-gap: 28px;
+  align-items: center;
+  padding-block: 15px;
+}
+.showcaseGrid[data-view="list"] .showcaseUnit {
+  grid-area: 1/2;
+  border-top: 0;
+  padding-top: 0;
+  margin-top: 0;
+}
+.showcaseGrid[data-view="list"] .showcaseProtocols {
+  grid-area: 2/1;
+}
+.showcaseGrid[data-view="list"] .showcaseRates {
+  grid-area: 2/2;
+}
+.showcaseGrid[data-view="list"] .showcaseLimits {
+  grid-area: 3/1;
+  margin-bottom: 0;
+}
+.showcaseGrid[data-view="list"] .showcaseActions {
+  grid-area: 3/2;
+  margin-top: 5px;
+}
+@media (min-width: 1001px) and (min-height: 760px) {
+  .marketFilters {
+    position: sticky;
+    top: 84px;
+  }
+}
+@media (max-width: 1230px) {
+  .modelDirectory {
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: 16px;
+  }
+  .marketFilters {
+    padding: 14px;
+  }
+  .showcaseGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 1000px) {
+  .site.modelMarket {
+    width: min(94%, 900px);
+  }
+  .modelDirectory {
+    display: block;
+  }
+  .showcaseTools {
+    margin: 18px 0 12px;
+  }
+  .showcaseSearch {
+    flex: 1 1 190px;
+  }
+  .marketFilters {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    padding: 0;
+    border: none;
+    background: none;
+    box-shadow: none;
+    margin-bottom: 18px;
+  }
+  .marketFilters .marketRouting,
+  .marketFilterTitle,
+  .marketProtocols b,
+  .filterDot {
+    display: none;
+  }
+  .marketProtocols {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .marketProtocols button {
+    font-size: 13px;
+    padding-inline: 12px;
+  }
+  .marketFilters .filterExpand,
+  .marketFilters .filterReset {
+    display: inline-flex;
+    color: var(--sub);
+    font-size: 13px;
+  }
+  .filterExpand[aria-expanded="true"] {
+    color: var(--accent);
+  }
+  .marketFacets[data-expanded="false"] {
+    display: none;
+  }
+  .marketFacets {
+    grid-column: 1/-1;
+    margin-top: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(130px, auto) 80px;
+    align-items: end;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    border-radius: var(--radius);
+    padding: 14px;
+    gap: 10px;
+  }
+  .marketFlags {
+    gap: 3px;
+  }
+}
+@media (max-width: 870px) {
+  .showcaseFilter {
+    width: auto;
+  }
+  .showcaseFilter button {
+    padding-inline: 10px;
+  }
+}
+@media (max-width: 680px) {
+  .site.modelMarket {
+    width: 92%;
+    padding: 22px 0 28px;
+  }
+  .showcaseHeading {
+    align-items: start;
+    flex-wrap: nowrap;
+    gap: 0;
+    position: relative;
+  }
+  .showcaseHeading p {
+    font-size: 13px;
+  }
+  .showcase .showcaseHeading a {
+    position: absolute;
+    top: 0;
+    right: 0;
+    min-height: 30px;
+    border: none;
+    padding: 0;
+    background: none;
+  }
+  .showcaseFilter {
+    width: 100%;
+  }
+  .showcaseTools {
+    flex-wrap: wrap;
+    margin: 16px 0 8px;
+  }
+  .showcaseSearch {
+    flex: 1 1 100%;
+    height: 38px;
+  }
+  .marketFacets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: center;
+  }
+  .marketFilters {
+    margin-bottom: 12px;
+    gap: 6px;
+  }
+  .marketProtocols {
+    gap: 0;
+  }
+  .marketProtocols button {
+    font-size: 12px;
+    padding-inline: 8px;
+  }
+  .marketProtocols .completeLabel {
+    display: none;
+  }
+  .marketResultsBar {
+    gap: 7px;
+    margin-bottom: 12px;
+  }
+  .marketResultsBar > span {
+    font-size: 13px;
+  }
+  .marketResultsBar select {
+    height: 34px;
+    font-size: 12px;
+    padding-inline: 4px;
+  }
+  .marketViews button {
+    width: 28px;
+    min-height: 28px;
+  }
+  .showcase .showcaseGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .marketFilters .filterExpand {
+    font-size: 12px;
+  }
+  .showcaseGrid[data-view="list"] .showcaseCard {
+    display: flex;
+    align-items: stretch;
+    padding: 12px;
+  }
+  .showcaseGrid[data-view="list"] .showcaseProtocols {
+    display: none;
+  }
+  .showcaseGrid[data-view="list"] .showcaseLimits {
+    margin: 6px 0;
+  }
+  .showcaseGrid[data-view="list"] .showcaseUnit {
+    padding: 4px 0 2px;
+  }
+  .showcaseGrid[data-view="list"] .showcaseName > svg {
+    display: none;
+  }
+}
+@media (max-width: 440px) {
+  .marketProtocols button {
+    padding-inline: 5px;
+  }
+  .filterExpand svg:last-child {
+    display: none;
+  }
+  .marketResultsBar select {
+    max-width: 42%;
+  }
+}
+@media (max-width: 370px) {
+  .marketFilters {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+  .marketFilters .filterExpand {
+    justify-self: end;
+  }
+  .marketViews button {
+    width: 24px;
+  }
+}
+/* 只对入场与状态切换使用短过渡，减少动态模式没有持续动画或悬停位移。 */
+@media (prefers-reduced-motion: no-preference) {
+  .showcaseCard:nth-child(-n + 6),
+  .showcaseDialog[open] {
+    animation: arrive var(--motion-enter) var(--ease-out) backwards;
+  }
+  .showcaseCard:nth-child(2) {
+    animation-delay: 32ms;
+  }
+  .showcaseCard:nth-child(n + 3) {
+    animation-delay: 60ms;
+  }
+  .showcaseDialog[open]::backdrop {
+    animation: appear var(--motion-fast) ease-out;
+  }
+  .showcaseCard,
+  .showcase button {
+    transition:
+      color var(--motion-fast),
+      background-color var(--motion-fast),
+      border-color var(--motion-fast);
+  }
+}

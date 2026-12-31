@@ -1,4 +1,4 @@
-// 网关只允许三个 Responses 相关路径。外部客户的密钥、连接信息和上游账号选择头永远不直接透传。
+// 网关统一处理客户鉴权、限流、选路与预扣。外部客户的密钥、连接信息和上游账号选择头永远不直接透传。
 package station
 
 import (
@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"transferstation/internal/wire"
+
 	"github.com/andybalholm/brotli"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
@@ -24,6 +26,7 @@ import (
 )
 
 type identity struct {
+	plan                                     *transferPlan
 	policy                                   routingPolicy
 	revision                                 int
 	bound                                    *routeBinding
@@ -38,6 +41,15 @@ type identity struct {
 func (s *Server) identify(c *gin.Context) (identity, error) {
 	var k identity
 	scheme, v, ok := strings.Cut(c.GetHeader("Authorization"), " ")
+	// Anthropic SDK 可用 x-api-key 访问 Messages 和目录。禁止重复或混用身份头，
+	// 确保网关、代理和框架不会各自取到不同的客户身份。出站总是重新装配商业授权。
+	auth, apiKey := c.Request.Header.Values("Authorization"), c.Request.Header.Values("X-Api-Key")
+	if len(auth)+len(apiKey) != 1 {
+		return k, fail(401, "请只使用一份客户 API 密钥")
+	}
+	if len(apiKey) == 1 && (c.Request.URL.Path == "/v1/messages" || c.Request.URL.Path == "/v1/models") {
+		scheme, v, ok = "Bearer", apiKey[0], true
+	}
 	if !ok || !strings.EqualFold(scheme, "Bearer") || !strings.HasPrefix(v, "sk-ts-") {
 		return k, fail(401, "需要客户 API 密钥")
 	}
@@ -85,11 +97,15 @@ func (s *Server) acquire(ctx context.Context, k identity, id string) (func(), er
 
 // upstream 只向已选中的服务端授权源发送一次请求。独立线路不使用 RouterAPI 的虚拟 Host，
 // 来源、外部 Cookie、客户密钥和任何选路头一律不透传。关闭请求体重建，禁止隐式重放 POST。
-func (s *Server) upstream(ctx context.Context, path string, b []byte, session string, r upstreamRoute) (*http.Response, error) {
+func (s *Server) upstream(ctx context.Context, path string, b []byte, session string, r upstreamRoute, after string) (*http.Response, error) {
 	if r.Key == "" || r.Origin == "" || r.ID != "" && !s.routes.allowed[r.Origin] {
 		return nil, fail(503, "上游尚未配置")
 	}
 	method := "GET"
+	// 入站路径和查询串不能交给客户端拼接，授权只适用于该协议登记的端点。
+	if !r.Protocol.Valid() || b == nil && path != "/v1/models" || b != nil && path != r.Protocol.Path() && !(path == "/v1/responses/compact" && r.Protocol == wire.Responses && r.Compact) {
+		return nil, fail(503, "上游协议与端点不一致")
+	}
 	if b != nil {
 		method = "POST"
 	}
@@ -97,41 +113,31 @@ func (s *Server) upstream(ctx context.Context, path string, b []byte, session st
 	if err != nil {
 		return nil, err
 	}
+	// 分页仅使用上一页最后一个真实 ID。不会采用上游提供的下一页 URL 或入站查询串。
+	if after != "" {
+		if b != nil || r.Protocol != wire.Messages || !validName.MatchString(after) {
+			return nil, fail(502, "上游目录游标无效")
+		}
+		q := req.URL.Query()
+		q.Set("after_id", after)
+		q.Set("limit", "1000")
+		req.URL.RawQuery = q.Encode()
+	}
 	req.GetBody = nil
 	if r.ID == "" && r.Host != "" {
 		req.Host = r.Host
 	}
-	req.Header.Set("Authorization", "Bearer "+r.Key)
+	if r.Protocol == wire.Messages {
+		req.Header.Set("X-Api-Key", r.Key)
+		req.Header.Set("Anthropic-Version", "2023-06-01")
+	} else {
+		req.Header.Set("Authorization", "Bearer "+r.Key)
+	}
 	req.Header.Set("Content-Type", "application/json")
-	if session != "" {
+	if session != "" && r.Protocol == wire.Responses {
 		req.Header.Set("Session-Id", session)
 	}
 	return s.http.Do(req)
-}
-
-// routeCatalog 仅取该线路真实上游 ID。客户模型目录须另行应用映射与本地销售权限。
-func (s *Server) routeCatalog(ctx context.Context, r upstreamRoute) ([]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
-	res, err := s.upstream(ctx, "/v1/models", nil, "", r)
-	if err != nil {
-		return nil, fail(502, "上游连接失败")
-	}
-	defer res.Body.Close()
-	var data struct{ Data []struct{ ID string } }
-	payload, err := io.ReadAll(io.LimitReader(res.Body, (2<<20)+1))
-	if res.StatusCode != 200 || err != nil || len(payload) > 2<<20 || json.Unmarshal(payload, &data) != nil || data.Data == nil {
-		return nil, fail(502, "无法获取上游目录")
-	}
-	ids := []string{}
-	for _, x := range data.Data {
-		// 缺少 ID 的异常目录不能作为“型号不存在”的证据，否则会误选下一家更贵的报价。
-		if strings.TrimSpace(x.ID) == "" || x.ID != strings.TrimSpace(x.ID) || strings.Contains(x.ID, r.Key) {
-			return nil, fail(502, "上游目录包含无效模型编号")
-		}
-		ids = append(ids, x.ID)
-	}
-	return ids, nil
 }
 
 // decodeBody 压缩前后都限制为 16 MiB，防止极小压缩包占用过多内存。支持 Codex 发送的 zstd 数据。
@@ -189,7 +195,7 @@ func checkItems(v any) bool {
 			}
 		}
 	case map[string]any:
-		if item["type"] == "item_reference" || item["file_id"] != nil || item["vector_store_ids"] != nil {
+		if item["type"] == "item_reference" || item["additional_tools"] != nil || item["file_id"] != nil || item["vector_store_ids"] != nil {
 			return false
 		}
 		for _, x := range item {
@@ -206,59 +212,59 @@ func checkItems(v any) bool {
 func (s *Server) prepare(c *gin.Context, k identity, b map[string]json.RawMessage, p *price) (string, int, error) {
 	bad := fail(400, "请求包含未开放的能力或参数")
 	compact := strings.HasSuffix(c.Request.URL.Path, "/compact")
-	if compact && !p.Compact {
-		return "", 0, fail(400, "当前模型未开放 Compact")
-	}
-	if b["route"] != nil || b["upstream"] != nil || b["routing"] != nil || b["provider"] != nil || b["channel"] != nil || b["router"] != nil || b["conversation"] != nil || b["prompt"] != nil || b["background"] != nil && string(b["background"]) != "false" || b["service_tier"] != nil && str(b["service_tier"]) != "default" && str(b["service_tier"]) != "auto" {
-		return "", 0, bad
-	}
-	if stream := string(b["stream"]); stream != "" && stream != "false" && (compact || stream != "true") {
-		return "", 0, bad
-	}
-	var input any
-	if b["input"] != nil && (json.Unmarshal(b["input"], &input) != nil || !checkItems(input)) {
-		return "", 0, bad
-	}
-	if raw := b["tools"]; raw != nil {
-		var tools []struct{ Type string }
-		if json.Unmarshal(raw, &tools) != nil {
+	model := str(b["model"])
+	out := k.plan.request.MaxOutput
+	if k.plan.source == wire.Responses {
+		// 原生特性不经过消息格式转换。移除外部标识，后面统一写入租户隔离摘要。
+		delete(b, "user")
+		delete(b, "metadata")
+		delete(b, "client_metadata")
+		delete(b, "safety_identifier")
+		if compact && !p.Compact {
+			return "", 0, fail(400, "当前模型未开放 Compact")
+		}
+		if b["route"] != nil || b["upstream"] != nil || b["routing"] != nil || b["provider"] != nil || b["channel"] != nil || b["router"] != nil || b["conversation"] != nil || b["prompt"] != nil || b["background"] != nil && string(b["background"]) != "false" || b["service_tier"] != nil && str(b["service_tier"]) != "default" && str(b["service_tier"]) != "auto" {
 			return "", 0, bad
 		}
-		for _, t := range tools {
-			switch t.Type {
-			case "function", "custom", "local_shell":
-			default:
+		if stream := string(b["stream"]); stream != "" && stream != "false" && (compact || stream != "true") {
+			return "", 0, bad
+		}
+		var input any
+		if b["input"] != nil && (json.Unmarshal(b["input"], &input) != nil || !checkItems(input)) {
+			return "", 0, bad
+		}
+		for _, field := range []string{"tools", "additional_tools"} {
+			raw := b[field]
+			if raw == nil {
+				continue
+			}
+			if !wire.ClientTools(raw) {
 				return "", 0, bad
 			}
 		}
-	}
-	model := str(b["model"])
-	if raw := b["previous_response_id"]; raw != nil && string(raw) != "null" {
-		// 绑定检查发生在任何商家目录查询前。切换计费模式不得把原响应编号交给别的商家。
-		k.bound = &routeBinding{digest: s.digest("response", str(raw))}
-		err := s.db.QueryRow(c, `SELECT coalesce(provider,''),coalesce(route_id,''),route_generation FROM response_bindings WHERE digest=$1 AND uid=$2 AND model=$3
+		if raw := b["previous_response_id"]; raw != nil && string(raw) != "null" {
+			// 绑定检查发生在任何商家目录查询前。切换计费模式不得把原响应编号交给别的商家。
+			k.bound = &routeBinding{digest: s.digest("response", str(raw))}
+			err := s.db.QueryRow(c, `SELECT coalesce(provider,''),coalesce(route_id,''),route_generation FROM response_bindings WHERE digest=$1 AND uid=$2 AND model=$3
  AND (provider IS NOT NULL)=$4 AND created>now()-interval '30 days'`, k.bound.digest, k.uid, model, k.market).Scan(&k.bound.provider, &k.bound.id, &k.bound.generation)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", 0, fail(409, "前序响应不可用，请开启新对话")
+			if errors.Is(err, pgx.ErrNoRows) {
+				return "", 0, fail(409, "前序响应不可用，请开启新对话")
+			}
+			if err != nil {
+				return "", 0, err
+			}
 		}
-		if err != nil {
-			return "", 0, err
+		// Compact 按模型固定上限预扣，不允许不同兼容实现自行套用另一套上限。
+		if compact && b["max_output_tokens"] != nil {
+			return "", 0, fail(400, "Compact 不接受 max_output_tokens")
 		}
-	}
-	out := p.OutputLimit
-	// Compact 按模型固定上限预扣，不能把另一个上限透传给行为不同的兼容上游。
-	if compact && b["max_output_tokens"] != nil {
-		return "", 0, fail(400, "Compact 不接受 max_output_tokens")
-	}
-	if !compact {
-		if raw := b["max_output_tokens"]; raw != nil && (json.Unmarshal(raw, &out) != nil || out <= 0 || out > p.OutputLimit) {
-			return "", 0, fail(400, "超出最大输出限制")
+		if !compact {
+			b["max_output_tokens"] = json.RawMessage(strconv.Itoa(out))
 		}
-		b["max_output_tokens"] = json.RawMessage(strconv.Itoa(out))
 	}
 	// 会话只提供确定性的同级权重抽样，不得绕过商家、健康、型号及续聊检查。
 	hint := ""
-	for _, name := range []string{"session-id", "session_id", "x-session-id", "thread-id", "thread_id"} {
+	for _, name := range []string{"session-id", "session_id", "x-session-id", "thread-id", "thread_id", "x-claude-code-session-id"} {
 		if hint = c.GetHeader(name); hint != "" {
 			break
 		}
@@ -290,7 +296,7 @@ func (s *Server) prepare(c *gin.Context, k identity, b map[string]json.RawMessag
 		*p = selected
 		ns += ":provider:" + p.Provider
 	} else {
-		d, err := s.standardRoute(c.Request.Context(), model, compact, k.bound, k.seed)
+		d, err := s.standardRoute(c.Request.Context(), model, compact, k.bound, k.seed, k.plan)
 		if err != nil {
 			return "", 0, err
 		}
@@ -345,6 +351,9 @@ func (s *Server) gateway(c *gin.Context) error {
 		if partial {
 			c.Header("X-Station-Catalog", "partial")
 		}
+		if messagesClient(c) {
+			return messagesCatalog(c, rows)
+		}
 		c.JSON(200, gin.H{"object": "list", "data": rows})
 		return nil
 	}
@@ -380,15 +389,20 @@ func (s *Server) gateway(c *gin.Context) error {
 	if err != nil {
 		return err
 	}
+	k.plan, err = requestPlan(c, body, p.OutputLimit)
+	if err != nil {
+		return err
+	}
 	session, maxOut, err := s.prepare(c, k, body, &p)
 	if err != nil {
 		return err
 	}
-	wire, err := json.Marshal(body)
+	path := c.Request.URL.Path
+	route := p.decision.route
+	target, payload, err := k.plan.encode(body, route, model, path)
 	if err != nil {
 		return err
 	}
-	path := c.Request.URL.Path
 	if err = s.reserve(ctx, k, id, model, path, p, maxOut); err != nil {
 		return err
 	}
@@ -398,7 +412,6 @@ func (s *Server) gateway(c *gin.Context) error {
 	c.Header("X-Station-Price-Id", strconv.Itoa(p.ID))
 	c.Header("X-Station-Strategy", p.decision.strategy)
 	c.Header("X-Station-Reason", p.decision.reason)
-	route := p.decision.route
 	start := time.Now()
 	result := outcome{status: 502}
 	if route.target(model) != model {
@@ -420,7 +433,7 @@ func (s *Server) gateway(c *gin.Context) error {
 		}
 	}()
 	// 不对 POST 发起任何业务重试。网络错误无法证明供应商没有执行推理。
-	res, err := s.upstream(ctx, path, wire, session, route)
+	res, err := s.upstream(ctx, target, payload, session, route, "")
 	if err != nil {
 		return fail(502, "上游响应超时或中断")
 	}
@@ -454,7 +467,12 @@ func (s *Server) gateway(c *gin.Context) error {
 		}
 		return fail(502, "上游暂时不可用")
 	}
-	if string(body["stream"]) == "true" {
+	// 只有原生 Responses 可以把响应编号写入续聊绑定。所有转换路径只回送当前输出，
+	// 计量来自上游真实协议的终态，不能从合成的客户事件反推账单。
+	if k.plan.source != wire.Responses || route.Protocol != wire.Responses {
+		return relay(c, res, &result, route, k.plan, model, id)
+	}
+	if k.plan.request.Stream {
 		return stream(c, res, &result, route.Key)
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, (64<<20)+1))

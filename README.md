@@ -1,13 +1,15 @@
 # TransferStation
 
-TransferStation 是面向 Codex 和 Responses SDK 的商业 API 网关。Go 服务负责客户、密钥、预付余额、兑换码、上游调度、计量与风控。React 控制台提供自助服务和运营管理。
+TransferStation 是面向 Codex、Claude Code、OpenCode 和兼容 SDK 的商业 API 网关。Go 服务负责客户、密钥、预付余额、兑换码、上游调度、计量与风控。React 控制台提供自助服务和运营管理。
 
-**第三阶段支持独立调度。** 平台和各商家可在「上游调度」中登记多条获准商用的 Responses 线路，设置主备、同级权重、型号范围与模型别名，核对目录或轮换凭据。独立部署无需 RouterAPI。原工作空间配置可以按池逐步接管。
+**第四阶段支持双向协议转换和独立模型广场。** 从首页预览进入「模型广场」搜索模型，查看平台和商家的整组报价，选好客户端后进入教程或试调。运营可以为平台和每家商户的各条线路指定 Responses、Messages 或 Chat Completions。网关在预扣前检查请求能否转换，按配置独立选路。RouterAPI 可继续为尚未接管的池服务。
+
+[模型广场预览](docs/模型广场预览.png) · [窄屏](docs/模型广场窄屏预览.png) · [报价详情](docs/报价详情预览.png) · [三款客户端接入与支持范围](docs/客户端与协议.md)
 
 客户在「商家市场」订阅商家，用「API 密钥 → 模型权限」选择价格优先、指定顺序或质量优先，按模型限定商家和单价，设置每次预留上限。目录预检可以切换同一商家的备线，跨商家跳过故障需明确开启。网关只发起一次推理，按冻结时的报价版本和实际用量结算。
 
-- [第三阶段对照和待办](docs/功能对照.md) · [架构、选路与源码](docs/仓库架构.md) · [计费与接口](docs/计费与接口.md)
-- [独立部署与接管](docs/运维手册.md) · [从 004 升级、后续更新与恢复](docs/更新指南.md)
+- [第四阶段对照和待办](docs/功能对照.md) · [架构、选路与源码](docs/仓库架构.md) · [计费与接口](docs/计费与接口.md)
+- [独立部署与接管](docs/运维手册.md) · [升级至 007、后续更新与恢复](docs/更新指南.md)
 - [上游调度预览](docs/上游调度预览.png) · [客户路由策略预览](docs/路由策略预览.png)
 
 ```mermaid
@@ -18,7 +20,7 @@ flowchart LR
   Go --> PG[(PostgreSQL)]
   Go --> Redis[(Redis)]
   Go -->|标准池或订阅商家| Routes[独立线路池]
-  Routes -->|选定一条授权| Pool[获准商用的 Responses 上游]
+  Routes -->|选定一条授权| Pool[获准商用的三种协议上游]
   Go -. 尚未接管的兼容池 .-> Router[可选 RouterAPI]
   Router --> Pool
 ```
@@ -27,7 +29,7 @@ flowchart LR
 
 [仓库架构与代码入口](docs/仓库架构.md) · [后续开发、升级与回滚](docs/更新指南.md) · [计费与接口](docs/计费与接口.md)
 
-首页只介绍服务。模型价格、接入指南、各客户端教程和条款使用独立网址，可直接分享和刷新。生产构建为每个公开页面生成带正文的 HTML、独立标题与描述、规范网址、分享卡片和结构化数据，并生成 `/sitemap.xml` 和 `/robots.txt`。登录、客户控制台及管理端统一使用 `/app/`，标记为不收录。
+首页预览三种在售模型的标准报价。模型广场、模型价格、接入指南、各客户端教程和条款使用独立网址，可直接分享和刷新。生产构建为每个公开页面生成带正文的 HTML、独立标题与描述、规范网址、分享卡片和结构化数据，并生成 `/sitemap.xml` 和 `/robots.txt`。登录、客户控制台及管理端统一使用 `/app/`，标记为不收录。
 
 ## 本地体验
 
@@ -40,7 +42,7 @@ if [ -x .tools/go/bin/go ]; then export PATH="$PWD/.tools/go/bin:$PATH"; fi
 tests/integration.sh demo
 ```
 
-打开 [本地演示](http://127.0.0.1:15321)。可直接访问 [模型价格](http://127.0.0.1:15321/prices/)、[接入指南](http://127.0.0.1:15321/guide/) 和 [使用条款](http://127.0.0.1:15321/terms/)。指南分为 Codex、CC Switch、Python SDK、curl 四篇独立教程。
+打开 [本地演示](http://127.0.0.1:15321)。可直接访问 [模型价格](http://127.0.0.1:15321/prices/)、[接入指南](http://127.0.0.1:15321/guide/) 和 [使用条款](http://127.0.0.1:15321/terms/)。[独立模型广场](http://127.0.0.1:15321/models/) 支持按来源、型号、商家、入口协议、上下文、Compact 和可用状态筛选。可直接分享[一个型号的报价](http://127.0.0.1:15321/models/?model=ts-demo)。接入指南含 Codex、Claude Code、OpenCode、CC Switch、Python SDK、curl 六篇教程。
 
 普通账号用邮箱和密码登录。演示中的注册、重置密码使用本机模拟邮件，邮箱验证码自动填入表单。
 
@@ -52,29 +54,32 @@ tests/integration.sh demo
 4. 在「在线试调」输入刚保存的密钥，或按 curl 示例调用测试模型 `ts-demo`。模拟服务只验证协议与计费。在真实环境点击「发送并计费」会消耗密钥所属账户的余额。
 5. 从试调结果查看该请求的「使用记录」，再按模型、密钥或商家查看「用量分析」并核对「账单中心」。模拟用量为输入 100、其中缓存 80、输出 10，平台标准价单笔应扣 ¥0.000060。管理员可核对余额、退款、查询诊断编号并导入合并后的上游每日 CSV。
 6. 在[商家市场](http://127.0.0.1:15321/app/#providers)订阅两家演示商家。`ts-demo` 默认价格优先时，输出上限 256 优先 north，4,000 时优先 south。点击「核对可用报价」不会调用推理。用「创建比价密钥」生成项目密钥后，去试调并按商家核对使用记录。
-7. 在管理端「上游调度」选择演示回环源，登记两条 `north` 线路，使用两个不同的虚构测试令牌（如 `fixture-north-a`、`fixture-north-b`），优先级都设为 10，权重分别为 3、1。开启线路并核对目录。可再添加优先级 20 的备线。首条保存后该池即接管旧授权。演示结束会清除全部临时数据。
+7. 在管理端「上游调度」选择演示回环源，为每条线路选择实际的上游协议。先用 Responses 登记两条 `north` 线路，使用两个不同的虚构测试令牌（如 `fixture-north-a`、`fixture-north-b`），优先级都设为 10，权重分别为 3、1。开启线路并核对目录。可再添加优先级 20 的 Messages 或 Chat 备线，这两种协议要关闭 Compact。首条保存后该池即接管旧授权。演示结束会清除全部临时数据。
 
 ## 正式配置
 
-运行数据库迁移 005、006 后，独立模式需要在所有 API 实例设置单独生成的 `UPSTREAM_MASTER_KEY`（64 位十六进制）和 `UPSTREAM_ALLOWED_ORIGINS`（HTTPS 源的 JSON 数组）。先在后台建立 `station` 标准池，再配置商家池。上游密钥在服务端加密保存，主密钥与数据库备份分开保管。仅用兼容模式可保留原 `ROUTER_URL`、`ROUTER_KEY` 和可选的 `ROUTER_PROVIDER_KEYS`。不要把真实凭据写入仓库。
+数据库升级至 007 后，独立模式需要在所有 API 实例设置单独生成的 `UPSTREAM_MASTER_KEY`（64 位十六进制）和 `UPSTREAM_ALLOWED_ORIGINS`（HTTPS 源的 JSON 数组）。先在后台建立 `station` 标准池，再配置商家池。上游密钥在服务端加密保存，主密钥与数据库备份分开保管。仅用兼容模式可保留原 `ROUTER_URL`、`ROUTER_KEY` 和可选的 `ROUTER_PROVIDER_KEYS`。不要把真实凭据写入仓库。
 
 ## 客户端接口
 
-生产基址示例为 `https://api.dcloud9.top/v1`。使用 `Authorization: Bearer sk-ts-...`。客户密钥只展示一次。Codex 的 `wire_api` 设为 `responses`，关闭 WebSocket 和自动重试。完整示例由站点根据域名和上架模型生成。
+Codex 与 OpenCode 的基址以 `/v1` 结尾，Claude Code 填站点根地址。各入口均支持 `Authorization: Bearer sk-ts-...`。Messages 和目录也接受单独的 `x-api-key`。客户密钥只展示一次。Codex 的 `wire_api` 设为 `responses`，关闭 WebSocket 和自动重试。完整示例由站点根据域名和上架模型生成。
 
 | 端点 | 能力 |
 | --- | --- |
 | GET /v1/models | 返回商业目录、密钥授权与上游可用模型的交集 |
-| POST /v1/responses | JSON、SSE、文本历史、本地函数和自定义工具、同客户前序响应 |
+| POST /v1/responses | Codex。文本历史、本地函数、函数分组、JSON 和 SSE。自定义工具及前序响应需原生线路 |
+| POST /v1/messages | Claude Code。系统提示、文本、本地工具、JSON 和 SSE，要求 max_tokens |
+| POST /v1/chat/completions | OpenCode。单候选文本、函数调用、JSON 和含用量的 SSE |
 | POST /v1/responses/compact | 仅对显式启用且上游支持的模型开放非流式压缩 |
 
-不开放 Chat Completions、Claude、Gemini、WebSocket、独立文件存储、后台任务或另外收费的托管工具。Codex 使用本地工具和 Responses 协议，客户端请求托管搜索等功能会收到 400。首发采用人民币人工确认收款、兑换码充值和标准按量价格。支付网关及订阅套餐不在本版范围内。
+三种入口与三种上游支持基础文本及本地函数往返。不能无损转换的请求需要匹配的原生线路，具体见[兼容矩阵](docs/客户端与协议.md)。暂未开放 Gemini 独立协议、WebSocket、独立文件存储、后台任务或另外收费的托管工具。采用人民币人工确认收款、兑换码充值和标准按量价格。支付网关及订阅套餐不在本版范围内。
 
 ## 验证
 
 ```bash
 (cd backend && gofmt -l cmd internal migrations && go vet ./... && go test ./...)
 (cd frontend && npm ci && npm run build)
+python3 -B -m unittest discover -s tests -p test_mock.py
 tests/integration.sh go
 tests/integration.sh browser
 tests/integration.sh soak

@@ -6,8 +6,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
+
+	"transferstation/internal/wire"
 
 	"github.com/gin-gonic/gin"
 )
@@ -41,52 +44,41 @@ func publicResponse(data []byte, model string, event bool) []byte {
 	return out
 }
 
-// inspect 解析普通响应或完整 SSE 事件。返回值表示已识别终态，HTTP 200 或 [DONE] 本身不能证明成功。
-// 缓存字段未上报时按公开价目中的未缓存输入计算，缺少输入或输出数则完全放弃自动计费。
-func inspect(data []byte, o *outcome, sse bool) bool {
-	expected := ""
-	if sse {
-		var event struct {
-			Type     string
-			Response json.RawMessage
-		}
-		if json.Unmarshal(data, &event) != nil {
-			return false
-		}
-		switch event.Type {
-		case "response.completed", "response.incomplete", "response.failed":
-			expected = strings.TrimPrefix(event.Type, "response.")
-		case "error":
-			// 通用错误事件没有可信的 Responses 用量契约，不读取随附的任意对象。
-			return true
-		default:
-			return false
-		}
-		data = event.Response
+// nativeResponse 只检查原生 Responses 的状态、续聊编号与用量。单独解码 usage，
+// 可使完整但计量异常的响应仍能交付，且不会把缺失或矛盾的计数当作真实零值。
+type nativeResponse struct {
+	ID, Type string
+	Status   json.RawMessage
+	Error    *json.RawMessage
+	Details  struct{ Reason string } `json:"incomplete_details"`
+	Usage    json.RawMessage
+}
+
+// state 区分省略 status 与显式的空值。Compact 和部分兼容服务可以省略该字段，
+// 若显式提供则必须为非空字符串，且与 SSE 外层终态吻合。
+func (r nativeResponse) state(expected string) (string, bool) {
+	if r.Status == nil {
+		return expected, true
 	}
-	var r struct {
-		ID, Status string
-		Details    struct{ Reason string } `json:"incomplete_details"`
-		Usage      *struct {
-			Input   *int64 `json:"input_tokens"`
-			Output  *int64 `json:"output_tokens"`
-			Details struct {
-				Cached int64 `json:"cached_tokens"`
-			} `json:"input_tokens_details"`
-		}
+	var status string
+	if json.Unmarshal(r.Status, &status) != nil || status == "" || expected != "" && status != expected {
+		return "", false
 	}
-	if json.Unmarshal(data, &r) != nil || r.ID == "" {
-		return sse && expected != "completed"
+	return status, true
+}
+
+// accept 在确认终态后才写入结算结果，续聊仅绑定正常完成的原生响应。
+func (r nativeResponse) accept(o *outcome, expected string) bool {
+	status, valid := r.state(expected)
+	if !valid || strings.TrimSpace(r.ID) == "" || r.Type == "error" {
+		return false
 	}
-	// Compact 及部分兼容接口省略 status 时沿用完成语义。SSE 内外状态矛盾时以异常终止，
-	// 不接受其中的计数或继续等待另一个终态。排队中、执行中等快照不能作为最终用量。
-	if sse {
-		if r.Status != "" && r.Status != expected {
-			return true
-		}
-		r.Status = expected
+	// 真实失败有时已消耗 Token，只有它允许附带错误对象。普通错误、排队和执行中的
+	// 快照既不能结算，也不能创建下一轮可引用的响应归属。
+	if r.Error != nil && status != "failed" {
+		return false
 	}
-	switch r.Status {
+	switch status {
 	case "", "completed":
 		o.status = 200
 		o.response = r.ID
@@ -94,23 +86,92 @@ func inspect(data []byte, o *outcome, sse bool) bool {
 	default:
 		return false
 	}
-	if u := r.Usage; u != nil && u.Input != nil && u.Output != nil {
-		meter := usage{*u.Input, u.Details.Cached, *u.Output}
-		if meter.valid() {
-			o.meter = &meter
-		}
+	// 原生与跨协议调用使用相同的总数、缓存及未定价用量规则，金额仍按预扣快照结算。
+	if m := wire.ResponsesTokens(r.Usage); m != nil {
+		o.meter = &usage{Input: m.Input, Cached: m.Cached, Output: m.Output}
+		o.limited = status == "incomplete" &&
+			(r.Details.Reason == "max_output_tokens" || r.Details.Reason == "content_filter")
 	}
-	// 请求上限和内容策略可造成正常截断。仅在具备可信用量时按实结算且不参与健康统计；
-	// 断流或缺失用量仍然待核，不能通过伪造一个截断原因掩盖协议故障。
-	o.limited = o.meter != nil && r.Status == "incomplete" &&
-		(r.Details.Reason == "max_output_tokens" || r.Details.Reason == "content_filter")
 	return true
 }
 
-// stream 按行处理任意 TCP 分片，以空行识别 SSE 帧，合并多行 data 只用于计量。
-// 每个完整事件立即刷新，未收到终态就断开时发送通用错误，连接已建立后禁止改写 HTTP 状态或重试。
+// inspect 判断普通响应或单个完整 SSE 事件是否为终态。错误事件也会终止读取，
+// HTTP 200、[DONE] 和仍在执行的 JSON 均不能单独证明有可结算的用量。
+func inspect(data []byte, o *outcome, sse bool) bool {
+	if sse {
+		var id string
+		terminal, _ := inspectNativeEvent(data, "", &id, o)
+		return terminal
+	}
+	var r nativeResponse
+	return json.Unmarshal(data, &r) == nil && r.accept(o, "")
+}
+
+// inspectNativeEvent 在交付前同时核对 SSE 事件名、JSON 类型和同一条流的响应编号。
+// 终止与有效性分开返回，错误或矛盾的终态不能继续等下一帧，也不能伪装为正常完成。
+func inspectNativeEvent(data []byte, event string, id *string, o *outcome) (terminal, valid bool) {
+	var f struct {
+		Type     string
+		Error    *json.RawMessage
+		Response *nativeResponse
+	}
+	if json.Unmarshal(data, &f) != nil || f.Type == "" {
+		return false, false
+	}
+	if event != "" && event != "message" && event != f.Type || f.Error != nil {
+		return true, false
+	}
+	if r := f.Response; r != nil && r.ID != "" {
+		if *id != "" && *id != r.ID {
+			return true, false
+		}
+		*id = r.ID
+	}
+	switch f.Type {
+	case "response.completed", "response.incomplete", "response.failed":
+		return true, f.Response != nil && f.Response.accept(o, strings.TrimPrefix(f.Type, "response."))
+	case "error", "response.error", "response.cancelled", "response.canceled":
+		return true, false
+	default:
+		// 过程事件若带有失败、完成等终态快照，不能再采用后续的另一份计数。
+		if r := f.Response; r != nil {
+			status, ok := r.state("")
+			if !ok || r.Error != nil || status != "" && status != "in_progress" && status != "queued" {
+				return false, false
+			}
+		}
+		return false, strings.HasPrefix(f.Type, "response.") || f.Type == "ping"
+	}
+}
+
+// writeNativeEvent 仅重发已验证的事件名和数据。保留每个 data 行的换行语义，
+// 只恢复协议字段中的公开型号，不向客户端转交上游的重试指令。
+func writeNativeEvent(w io.Writer, event string, data []byte, model string) error {
+	if event != "" {
+		if _, err := io.WriteString(w, "event: "+event+"\n"); err != nil {
+			return err
+		}
+	}
+	for line := range bytes.SplitSeq(publicResponse(data, model, true), []byte("\n")) {
+		if _, err := io.WriteString(w, "data: "); err != nil {
+			return err
+		}
+		if _, err := w.Write(line); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(w, "\n"); err != nil {
+			return err
+		}
+	}
+	_, err := io.WriteString(w, "\n")
+	return err
+}
+
+// stream 以空行确认完整的原生 SSE 帧。每帧只暂存到类型和授权检查完成，立即刷新。
+// EOF 和读取错误都不能补出最后一个空行。建流后失败只追加通用事件，不改写状态或重放。
 func stream(c *gin.Context, res *http.Response, o *outcome, credential string) error {
-	if !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+	contentType, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	if err != nil || contentType != "text/event-stream" {
 		return fail(502, "未收到事件流")
 	}
 	c.Header("Content-Type", "text/event-stream; charset=utf-8")
@@ -120,67 +181,64 @@ func stream(c *gin.Context, res *http.Response, o *outcome, credential string) e
 	const limit = 32 << 20
 	scanner.Buffer(make([]byte, 32<<10), limit)
 	var frame bytes.Buffer
-	// 只有启用型号映射时才暂存 data 行到单个事件结束。合并多行后重写协议元数据，
-	// 不缓存整条事件流，不改写输出文本，完成事件仍按原始上游数据计量。
-	flushMapped := func() error {
-		if o.publicModel == "" || frame.Len() == 0 {
-			return nil
-		}
-		data := publicResponse(bytes.TrimSuffix(frame.Bytes(), []byte("\n")), o.publicModel, true)
-		for _, line := range bytes.Split(data, []byte("\n")) {
-			if _, err := c.Writer.Write(append(append([]byte("data: "), line...), '\n')); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
+	var event, id string
+	var seenEvent bool
+	var size int
+	secret := []byte(credential)
 	for scanner.Scan() {
 		line := scanner.Bytes()
-		// Scanner 已重组跨 TCP 分片的整行。上游若误将授权原文放入事件或注释，
-		// 在首次写出该行之前丢弃当前帧并发通用错误，不能继续接受该帧的计量。
-		if bytes.Contains(line, []byte(credential)) {
-			frame.Reset()
+		// Scanner 已重组跨 TCP 分片的整行。授权回显、重复事件名和超大帧一律
+		// 停在当前帧，不能交付它的前半段或接受其中恰好完整的 JSON。
+		size += len(line)
+		if size > limit || bytes.Contains(line, secret) {
 			break
 		}
-		if len(line) == 0 {
-			terminal := inspect(frame.Bytes(), o, true)
-			if err := flushMapped(); err != nil {
-				return nil
+		if len(line) != 0 {
+			size++
+			field, value, _ := bytes.Cut(line, []byte(":"))
+			// SSE 只允许去除冒号后的一个空格，多余字符仍属于事件名。
+			value = bytes.TrimPrefix(value, []byte(" "))
+			if bytes.Equal(field, []byte("event")) {
+				if seenEvent || len(value) > 180 {
+					break
+				}
+				event, seenEvent = string(value), true
+			} else if bytes.Equal(field, []byte("data")) {
+				frame.Write(value)
+				frame.WriteByte('\n')
 			}
-			frame.Reset()
-			if _, e := io.WriteString(c.Writer, "\n"); e != nil {
+			continue
+		}
+		if event == "error" || frame.Len() == 0 && event != "" && event != "message" && event != "ping" {
+			break
+		}
+		if frame.Len() == 0 {
+			// 心跳只用于保活，不把上游注释、id 或 retry 原文带入客户连接。
+			if size != 0 {
+				if _, err := io.WriteString(c.Writer, ": ping\n\n"); err != nil {
+					return nil
+				}
+				c.Writer.Flush()
+			}
+		} else {
+			data := bytes.TrimSuffix(frame.Bytes(), []byte("\n"))
+			terminal, valid := inspectNativeEvent(data, event, &id, o)
+			if !valid {
+				break
+			}
+			// 先确认上游终态再写出。客户端恰在最后一次写入时断开不改变已核实的消耗。
+			if err := writeNativeEvent(c.Writer, event, data, o.publicModel); err != nil {
 				return nil
 			}
 			c.Writer.Flush()
 			if terminal {
 				return nil
 			}
-			continue
 		}
-		if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
-			if frame.Len()+len(data) > limit {
-				break
-			}
-			frame.Write(bytes.TrimPrefix(data, []byte(" ")))
-			frame.WriteByte('\n')
-			if o.publicModel != "" {
-				continue
-			}
-		}
-		if _, e := c.Writer.Write(line); e != nil {
-			return nil
-		}
-		if _, e := io.WriteString(c.Writer, "\n"); e != nil {
-			return nil
-		}
+		event, size, seenEvent = "", 0, false
+		frame.Reset()
 	}
-	if frame.Len() > 0 && inspect(frame.Bytes(), o, true) {
-		if err := flushMapped(); err != nil {
-			return nil
-		}
-		io.WriteString(c.Writer, "\n")
-		return nil
-	}
-	io.WriteString(c.Writer, "\n\nevent: error\ndata: {\"type\":\"error\",\"code\":\"incomplete_stream\",\"message\":\"上游连接中断\"}\n\n")
+	io.WriteString(c.Writer, "event: error\ndata: {\"type\":\"error\",\"code\":\"incomplete_stream\",\"message\":\"上游连接中断\"}\n\n")
+	c.Writer.Flush()
 	return nil
 }

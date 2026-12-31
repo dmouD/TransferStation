@@ -1,8 +1,9 @@
 /** 在线试调仅在客户工作区加载。主动点击才发出付费请求，切换页面即销毁输入、响应和临时密钥。 */
 import { useEffect, useRef, useState } from "react";
-import { Button, Switch } from "antd";
+import { Button, Switch, Segmented } from "antd";
 import { ArrowUpRight, Square, Send, Terminal } from "lucide-react";
 import { money, estimate, type Row } from "./api";
+import { protocols, protocolFor, type Protocol } from "./protocols";
 import { CopyButton } from "./common";
 import { reasonText, strategyText } from "./routing";
 import {
@@ -23,10 +24,16 @@ const states: Record<string, string> = {
 export function Playground({
   prices,
   requested,
+  requestedProtocol,
 }: {
   prices: Row[];
   requested: string;
+  requestedProtocol?: string;
 }) {
+  const [protocol, setProtocol] = useState<Protocol>(() =>
+    protocolFor(requestedProtocol),
+  );
+  const [sentProtocol, setSentProtocol] = useState<Protocol>();
   const [chosen, choose] = useState(
     requested || String(prices[0]?.model ?? ""),
   );
@@ -116,6 +123,7 @@ export function Playground({
     const controller = new AbortController();
     current.current = controller;
     setAnswer(undefined);
+    setSentProtocol(protocol);
     setBusy(true);
     setId("");
     setText("");
@@ -127,6 +135,7 @@ export function Playground({
         controller.signal,
         setId,
         setText,
+        protocol,
       );
       if (current.current !== controller) return;
       setAnswer(response);
@@ -180,6 +189,24 @@ export function Playground({
             ))}
           </select>
         </label>
+        <div className="trialProtocol">
+          <span>客户端协议</span>
+          <Segmented<Protocol>
+            block
+            aria-label="客户端协议"
+            name="client-protocol"
+            disabled={busy || checking}
+            options={(Object.keys(protocols) as Protocol[]).map((value) => ({
+              value,
+              label: protocols[value].client,
+            }))}
+            value={protocol}
+            onChange={setProtocol}
+          />
+          <small>
+            {protocols[protocol].label} · {protocols[protocol].path}
+          </small>
+        </div>
         <div className="trialKey">
           <label>
             客户 API 密钥
@@ -272,7 +299,14 @@ export function Playground({
                   ) +
                   "。自动比价密钥按商家报价结算，取消仍可能计费。"
               : "请设置 1 至 " + price.output_limit + " 之间的整数。"}{" "}
-            <a href={"#providers?model=" + encodeURIComponent(chosen)}>
+            <a
+              href={
+                "#providers?model=" +
+                encodeURIComponent(chosen) +
+                "&protocol=" +
+                protocol
+              }
+            >
               查看商家报价
             </a>
           </p>
@@ -302,6 +336,7 @@ export function Playground({
               setText("");
               setError("");
               setId("");
+              setSentProtocol(undefined);
               setAnswer(undefined);
               setAllowed(undefined);
               setMarket(false);
@@ -318,7 +353,8 @@ export function Playground({
         <div className="sectionTop">
           <h3>响应</h3>
           <code>
-            <Terminal size={15} /> POST /v1/responses
+            <Terminal size={15} /> POST{" "}
+            {protocols[sentProtocol ?? protocol].path}
           </code>
         </div>
         <p role="status">
@@ -337,6 +373,9 @@ export function Playground({
           <p>
             {strategyText(answer.strategy)} · {reasonText(answer.reason)}
           </p>
+        )}
+        {answer && !usage && (
+          <p className="note">本次未收到完整用量，请凭请求编号核对账单。</p>
         )}
         {usage && (
           <div className="trialMetrics">

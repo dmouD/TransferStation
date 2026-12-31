@@ -7,8 +7,6 @@ import (
 	"slices"
 	"sync"
 	"time"
-
-	"github.com/gin-gonic/gin"
 )
 
 // catalogTarget 把一条线路关联到有资格查询的型号。空的 models 仅用于管理员查看线路目录。
@@ -138,22 +136,32 @@ func (s *Server) poolCatalog(ctx context.Context, provider string) ([]string, er
 	return ids, err
 }
 
+// catalogModel 仅包含本站公开型号的信息。时间取平台第一次上架的 Unix 秒数。
+type catalogModel struct {
+	ID      string `json:"id"`
+	Object  string `json:"object"`
+	Owner   string `json:"owned_by"`
+	Created int64  `json:"created"`
+}
+
 // authorizedModels 只把该密钥允许、当前在售且符合商家/单价限制的公开 ID 交给目录求交。
 // 目录不知道客户本次输出上限，按允许的最小 1 个输出 Token 排除肯定超限的报价，调用时按真实上限重算。
 // 返回的布尔值仅标识有候选目录无法核对，客户看不到具体故障线路或供应商凭据。
-func (s *Server) authorizedModels(ctx context.Context, k identity) ([]gin.H, bool, error) {
+func (s *Server) authorizedModels(ctx context.Context, k identity) ([]catalogModel, bool, error) {
 	pools, err := s.loadPools(ctx)
 	if err != nil {
 		return nil, false, err
 	}
-	query := `SELECT p.model,` + priceCols + ` FROM current_prices p
+	// 目录时间是本站首次上架时间，不暴露供应商的模型发现时间或最近一次进价变动。
+	const fields = `SELECT p.model,(SELECT min(made.created) FROM model_prices made WHERE made.model=p.model AND made.provider IS NULL),` + priceCols
+	query := fields + ` FROM current_prices p
  JOIN models m ON m.model=p.model AND m.active
  JOIN channel_models cm ON cm.model=m.model AND cm.channel='router'
  JOIN channels ch ON ch.id=cm.channel AND ch.active
  JOIN api_keys k ON k.uid=$1 AND k.id=$2 AND k.active AND NOT k.deleted AND NOT k.market AND k.routing_revision=$3
  WHERE p.provider IS NULL AND (cardinality(k.allowed_models)=0 OR p.model=ANY(k.allowed_models))`
 	if k.market {
-		query = `SELECT p.model,` + priceCols + ` FROM sellable_offers p
+		query = fields + ` FROM sellable_offers p
  JOIN provider_subscriptions sub ON sub.provider=p.provider AND sub.uid=$1
  JOIN api_keys k ON k.uid=$1 AND k.id=$2 AND k.active AND NOT k.deleted AND k.market AND k.routing_revision=$3
  WHERE cardinality(k.allowed_models)=0 OR p.model=ANY(k.allowed_models)`
@@ -163,10 +171,12 @@ func (s *Server) authorizedModels(ctx context.Context, k identity) ([]gin.H, boo
 		return nil, false, err
 	}
 	scope := map[string][]string{}
+	created := map[string]time.Time{}
 	for rows.Next() {
 		var model string
+		var added time.Time
 		var p price
-		if err := rows.Scan(append([]any{&model}, p.fields()...)...); err != nil {
+		if err := rows.Scan(append([]any{&model, &added}, p.fields()...)...); err != nil {
 			rows.Close()
 			return nil, false, err
 		}
@@ -185,6 +195,7 @@ func (s *Server) authorizedModels(ctx context.Context, k identity) ([]gin.H, boo
 			}
 		}
 		scope[id] = append(scope[id], model)
+		created[model] = added
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, err
@@ -193,9 +204,9 @@ func (s *Server) authorizedModels(ctx context.Context, k identity) ([]gin.H, boo
 	if err != nil {
 		return nil, false, err
 	}
-	data := make([]gin.H, 0, len(ids))
+	data := make([]catalogModel, 0, len(ids))
 	for _, id := range ids {
-		data = append(data, gin.H{"id": id, "object": "model", "owned_by": "station"})
+		data = append(data, catalogModel{ID: id, Object: "model", Owner: "station", Created: created[id].Unix()})
 	}
 	return data, partial, nil
 }

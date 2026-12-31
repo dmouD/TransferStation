@@ -18,7 +18,7 @@ const redirectPages: Connect.NextHandleFunction = (req, res, next) => {
 };
 export default defineConfig({
   appType: "mpa",
-  // 开发期将已登记的页面指向同一 TSX 入口；生产预览直接读取独立的 HTML，未知地址返回 404。
+  // 开发期公开页面共用首页模板，账户中心保留独立入口。生产预览直接读取各页 HTML。
   plugins: [
     react(),
     {
@@ -30,7 +30,8 @@ export default defineConfig({
         server.middlewares.use(redirectPages);
         server.middlewares.use((req, _res, next) => {
           const pathname = (req.url || "/").split("?")[0];
-          if (paths.has(pathname)) req.url = "/index.html";
+          if (paths.has(pathname) && pathname !== "/app/")
+            req.url = "/index.html";
           next();
         });
       },
@@ -42,9 +43,11 @@ export default defineConfig({
     strictPort: true,
     proxy: { "/api": backend, "/v1": backend },
   },
-  // 分离更新频率较低的框架与控件库，业务代码发布后浏览器仍可复用它们。
+  // 由路由的实际依赖拆分 Ant Design 及底层控件，避免登录、查看余额时下载完整的表单。
   build: {
     rolldownOptions: {
+      // 交给 Vite 分别生成预加载清单。已登录工作区不需要执行公开首页和模型广场代码。
+      input: { site: "index.html", account: "app/index.html" },
       output: {
         codeSplitting: {
           groups: [
@@ -53,12 +56,20 @@ export default defineConfig({
               test: /node_modules\/(react-dom|react|scheduler)\//,
               priority: 20,
             },
+            // 多个页面共用的图标、主题与复制控件合并一次，避免每个小图标独占一个网络请求。
             {
-              name: "controls",
-              test: /node_modules\/(@rc-component|rc-|@ant-design)/,
-              priority: 10,
+              name: "ui",
+              test: /node_modules\/lucide-react\/|\/src\/(?:theme|brand|copy|protocols)\.tsx?$/,
+              minShareCount: 2,
+              includeDependenciesRecursively: false,
             },
-            { name: "antd", test: /node_modules\/antd\//, priority: 5 },
+            // 公开页直接加载配置教程和价目表。工作区仅在进入相应页面或预热菜单时读取，
+            // 试算器由商家市场共用，不能反过来带入全部教程。
+            {
+              name: "catalog",
+              test: /\/src\/(?:prices|guide|pages)\.tsx?$/,
+              includeDependenciesRecursively: false,
+            },
           ],
         },
       },

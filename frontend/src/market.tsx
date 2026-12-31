@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Input } from "antd";
 import { ArrowUpRight, Check, Search, Store } from "lucide-react";
 import { api } from "./api";
+import { protocolFor, type Protocol } from "./protocols";
 import { AdminMarket } from "./adminMarket";
 import { Comparison } from "./comparison";
 import {
@@ -20,11 +21,13 @@ export function Market({
   revision,
   edit,
   requested,
+  requestedProtocol,
 }: {
   admin: boolean;
   revision: number;
   edit: Edit;
   requested: string;
+  requestedProtocol?: string;
 }) {
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<{ key: string; data?: MarketData }>();
@@ -65,7 +68,12 @@ export function Market({
       {admin ? (
         <AdminMarket data={result.data} edit={edit} />
       ) : (
-        <CustomerMarket data={result.data} edit={edit} requested={requested} />
+        <CustomerMarket
+          data={result.data}
+          edit={edit}
+          requested={requested}
+          initialProtocol={protocolFor(requestedProtocol)}
+        />
       )}
     </div>
   );
@@ -76,17 +84,20 @@ function CustomerMarket({
   data,
   edit,
   requested,
+  initialProtocol,
 }: {
   data: MarketData;
   edit: Edit;
   requested: string;
+  initialProtocol: Protocol;
 }) {
   const [q, setQ] = useState(""),
     [only, setOnly] = useState(false);
   const [selected, choose] = useState(requested);
   const picker = useRef<HTMLSelectElement>(null);
-  const model = data.offers.some((p) => p.model === selected)
-    ? selected
+  // 首页可展示仅平台上架的型号。若商家已下架或没有报价，不自动切到别的收费型号。
+  const model = selected
+    ? data.offers.find((p) => p.model === selected)?.model || ""
     : data.offers[0]?.model;
   const query = q.trim().toLowerCase();
   const subscribed = data.providers.filter((v) => v.subscribed).length;
@@ -112,10 +123,11 @@ function CustomerMarket({
     );
   return (
     <>
-      {model && (
+      {!!data.offers.length && (
         <Comparison
           picker={picker}
           model={model}
+          initialProtocol={initialProtocol}
           data={data}
           choose={choose}
           edit={edit}

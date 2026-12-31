@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <!-- 账户入口单独构建，不预加载公开页脚本。静态模板不包含客户资料。 -->
+    <meta name="robots" content="noindex,nofollow" />
+    <!-- 与公开页同时启用跨文档导航，防止旧书签跳转时中止过渡。根节点不截图，账户正文不参与共享。 -->
+    <style>
+      :root {
+        view-transition-name: none;
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        @view-transition {
+          navigation: auto;
+        }
+      }
+    </style>
+    <script src="/theme-init.js"></script>
+    <title>TransferStation</title>
+    <meta name="theme-color" content="#6147e9" />
+    <link rel="icon" href="/mark.svg" />
+  </head>
+  <body style="margin: 0">
+    <div id="root"></div>
+    <script type="module" src="/src/account.tsx"></script>
+  </body>
+</html>

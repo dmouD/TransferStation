@@ -39,12 +39,15 @@ case "${1:-go}" in
     export PORT="$TS_API_PORT" PUBLIC_ORIGIN="http://127.0.0.1:$TS_WEB_PORT" LOCAL_MAIL=1
     export DATABASE_URL="$TS_TEST_PG" REDIS_URL="$redis/3" APP_SECRET="$(openssl rand -hex 32)"
     export ADMIN_EMAIL=admin@example.test ADMIN_PASSWORD="$(openssl rand -hex 16)" ADMIN_TOTP_SECRET="$(openssl rand 20 | base32)"
+    # 浏览器测试保持最小目录，演示模式单独扩展为六款虚构模型。
+    export TS_MOCK_EXTRA_MODELS=0
     # 隔离的允许清单只有回环替身。浏览器用例从没有 RouterAPI 的空库开始，在后台建立独立上游。
     export UPSTREAM_MASTER_KEY="$(openssl rand -hex 32)"
     export UPSTREAM_ALLOWED_ORIGINS="[\"http://127.0.0.1:$TS_MOCK_PORT\"]"
     export ROUTER_HOST="" ROUTER_KEY="" ROUTER_URL="" ROUTER_PROVIDER_KEYS="" ALERT_EMAIL=""
     if [[ "$1" == demo ]]; then
         # 演示先提供兼容池，允许使用模拟授权在后台体验直连线路接管。
+        export TS_MOCK_EXTRA_MODELS=1
         export ROUTER_PROVIDER_KEYS='{"north":"rp-mock-north","south":"rp-mock-south"}'
         export ROUTER_KEY=rp-mock ROUTER_URL="http://127.0.0.1:$TS_MOCK_PORT"
     fi
@@ -57,7 +60,7 @@ case "${1:-go}" in
         # 浏览器验收使用独立的构建目录和 Vite 项目锁，避免用测试端口改写演示站的规范网址和静态资源。
         # 只复用已安装依赖，不复制开发者的 .env、旧产物或登录资料。退出时随本轮临时目录回收。
         mkdir "$tmp/frontend"
-        cp -R src public scripts e2e index.html package*.json *.config.ts tsconfig.json "$tmp/frontend/"
+        cp -R src app public scripts e2e index.html package*.json *.config.ts tsconfig.json "$tmp/frontend/"
         ln -s "$PWD/node_modules" "$tmp/frontend/node_modules"
         cd "$tmp/frontend"
     fi
@@ -73,10 +76,19 @@ case "${1:-go}" in
         # 仅临时演示库预置模拟价格，绝不在正常迁移中写入虚构业务数据或默认管理员。
         docker exec -i "$pg" psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
 UPDATE settings SET registration='open',purchase='本地演示环境。使用测试管理员确认一笔模拟收款后生成兑换码。';
-INSERT INTO models VALUES('ts-demo',true);
-INSERT INTO channel_models VALUES('router','ts-demo');
+-- 型号与 tests/mock.py 的扩展目录一致。未上架的 internal/demo 只用于验证别名。
+CREATE TEMP TABLE demo_prices(model text, i bigint, c bigint, o bigint, ctx int, max_out int, compact boolean);
+INSERT INTO demo_prices VALUES
+ ('ts-demo',1000000,250000,2000000,20000,4000,true),
+ ('ts-code-mini',680000,140000,2400000,128000,8000,false),
+ ('ts-reasoner',3600000,900000,14000000,256000,32000,true),
+ ('lab/atlas-2.3',1400000,350000,5600000,128000,16000,true),
+ ('claude-demo',5600000,560000,22000000,200000,32000,false),
+ ('orchid-2',900000,180000,3600000,64000,8192,false);
+INSERT INTO models SELECT model,true FROM demo_prices;
+INSERT INTO channel_models SELECT 'router',model FROM demo_prices;
 INSERT INTO model_prices(model,input,cached,output,buy_input,buy_cached,buy_output,currency,fx,context_limit,output_limit,compact)
-VALUES('ts-demo',1000000,250000,2000000,600000,150000,1000000,'CNY',1000000,20000,4000,true);
+ SELECT model,i,c,o,600000,150000,1000000,'CNY',1000000,ctx,max_out,compact FROM demo_prices;
 -- 两家演示报价在不同输出长度下各有优势，便于检查自动比价与退订。正式库不执行这些语句。
 INSERT INTO providers(id,name,description,active) VALUES
  ('north','北辰算力','本地模拟商家，输入价较低，支持 Compact。',true),
@@ -84,6 +96,13 @@ INSERT INTO providers(id,name,description,active) VALUES
 INSERT INTO model_prices(provider,model,input,cached,output,buy_input,buy_cached,buy_output,currency,fx,context_limit,output_limit,compact)
  VALUES ('north','ts-demo',1000000,250000,10000000,500000,100000,800000,'CNY',1000000,20000,4000,true),
  ('south','ts-demo',2000000,250000,1000000,500000,100000,800000,'CNY',1000000,20000,4000,false);
+-- 故意给两家不同的覆盖范围。广场筛选商家、长上下文和 Compact 时结果应有区别。
+INSERT INTO model_prices(provider,model,input,cached,output,buy_input,buy_cached,buy_output,currency,fx,context_limit,output_limit,compact)
+ SELECT 'north',model,i*86/100,c*92/100,o*115/100,500000,100000,800000,'CNY',1000000,ctx,max_out,compact
+ FROM demo_prices WHERE model NOT IN ('ts-demo','orchid-2')
+ UNION ALL
+ SELECT 'south',model,i*116/100,c,o*78/100,500000,100000,800000,'CNY',1000000,ctx,max_out,false
+ FROM demo_prices WHERE model NOT IN ('ts-demo','claude-demo');
 SQL
         # 终端和日志不显示密码与种子。把一次性演示环境账号写入权限 0600 的临时文件。
         (umask 077; printf '邮箱 %s\n密码 %s\n验证器 Base32 密钥 %s\n' "$ADMIN_EMAIL" "$ADMIN_PASSWORD" "$ADMIN_TOTP_SECRET" > "$tmp/admin.txt")

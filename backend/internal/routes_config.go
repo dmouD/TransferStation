@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"transferstation/internal/wire"
+
 	"github.com/jackc/pgx/v5"
 )
 
@@ -32,6 +34,7 @@ type routeConfig struct {
 // upstreamRoute 表示一次选路可使用的授权快照。Provider 为 station 时对应平台标准池。
 // ID 为空表示旧环境池，只有旧池可使用部署指定的 Host。Key 仅用于服务端组装授权头。
 type upstreamRoute struct {
+	Protocol                               wire.Protocol // 决定固定出站路径和服务端认证方式。旧兼容池始终使用 Responses。
 	ID, Provider, Origin                   string
 	Key                                    string `json:"-"`
 	Host                                   string `json:"-"`
@@ -152,7 +155,12 @@ func (s *Server) loadRouteConfig(ctx context.Context) error {
 // routeAAD 把授权绑定到不可改的线路编号、所属池和源，并隔离不同代的凭据。
 // 任一字段不一致，解密都必须失败，不能把其他行的密文移到当前目的地。
 func (r upstreamRoute) routeAAD() []byte {
-	return []byte(fmt.Sprintf("station/upstream/v1\x00%s\x00%s\x00%s\x00%d", r.ID, r.Provider, r.Origin, r.Generation))
+	aad := fmt.Sprintf("station/upstream/v1\x00%s\x00%s\x00%s\x00%d", r.ID, r.Provider, r.Origin, r.Generation)
+	// 保留 005 生成的原密文格式。切换协议递增代次，额外绑定非默认协议，避免误用认证方式。
+	if r.Protocol != "" && r.Protocol != wire.Responses {
+		aad += "\x00" + string(r.Protocol)
+	}
+	return []byte(aad)
 }
 
 // validRouteKey 排除客户密钥和所有旧工作空间的授权。独立线路之间的复用另由唯一摘要阻止。
@@ -227,7 +235,7 @@ type routeQuery interface {
 // readRoutes 只加载独立线路，不把旧池当作默认值补入。平台池编号始终为 station。
 // 商家数量按新旧授权的并集计数，停用线路也占用名额并阻止对应旧池恢复。
 func (s *Server) readRoutes(ctx context.Context, q routeQuery, cfg routeConfig) ([]upstreamRoute, error) {
-	rows, err := q.Query(ctx, "SELECT id,provider,origin,priority,weight,revision,generation,active,compact,models,model_map,key_ciphertext,key_digest FROM upstream_routes ORDER BY provider,priority,id")
+	rows, err := q.Query(ctx, "SELECT id,provider,origin,priority,weight,revision,generation,active,compact,models,model_map,key_ciphertext,key_digest,protocol FROM upstream_routes ORDER BY provider,priority,id")
 	if err != nil {
 		return nil, err
 	}
@@ -236,11 +244,11 @@ func (s *Server) readRoutes(ctx context.Context, q routeQuery, cfg routeConfig) 
 		var r upstreamRoute
 		var sealed []byte
 		var digest string
-		if err := row.Scan(&r.ID, &r.Provider, &r.Origin, &r.Priority, &r.Weight, &r.Revision, &r.Generation, &r.Active, &r.Compact, &r.Models, &r.ModelMap, &sealed, &digest); err != nil {
+		if err := row.Scan(&r.ID, &r.Provider, &r.Origin, &r.Priority, &r.Weight, &r.Revision, &r.Generation, &r.Active, &r.Compact, &r.Models, &r.ModelMap, &sealed, &digest, &r.Protocol); err != nil {
 			return upstreamRoute{}, invalidRouteConfig
 		}
 		// 旧线路可先停用再从源清单移除。保留停用记录并验证密文，但禁止继续启用或探测。
-		if cfg.aead == nil || r.Active && !cfg.allowed[r.Origin] || !counts.add(r) || !r.validRouteMetadata() {
+		if !r.Protocol.Valid() || r.Compact && r.Protocol != wire.Responses || cfg.aead == nil || r.Active && !cfg.allowed[r.Origin] || !counts.add(r) || !r.validRouteMetadata() {
 			return upstreamRoute{}, invalidRouteConfig
 		}
 		key, err := cfg.aead.Open(nil, nil, sealed, r.routeAAD())

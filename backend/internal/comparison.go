@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"time"
 
+	"transferstation/internal/wire"
+
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
 )
@@ -25,16 +27,23 @@ func (p price) maximumFee(output int, multiplier int64) (int64, error) {
 // 仅返回商家与零售选择原因，内部线路、工作空间和上游目录不出现在响应中。
 func (s *Server) compare(c *gin.Context) error {
 	var b struct {
-		Model   string
-		Output  int
-		Compact bool
-		Routing json.RawMessage
+		Model    string
+		Output   int
+		Compact  bool
+		Protocol wire.Protocol
+		Routing  json.RawMessage
 	}
 	if err := read(c, &b); err != nil {
 		return err
 	}
 	if !validName.MatchString(b.Model) || b.Output < 1 || b.Output > 10000000 {
 		return fail(400, "请检查模型和最大输出 Token")
+	}
+	if b.Protocol == "" {
+		b.Protocol = wire.Responses
+	}
+	if !b.Protocol.Valid() || b.Compact && b.Protocol != wire.Responses {
+		return fail(400, "请选择有效的入口协议")
 	}
 	policy, err := decodeRouting(b.Routing)
 	if err != nil {
@@ -45,7 +54,7 @@ func (s *Server) compare(c *gin.Context) error {
 	if err := s.allow(ctx, "comparison:"+strconv.Itoa(uid), 12, 60); err != nil {
 		return err
 	}
-	k := identity{uid: uid, multiplier: 10000, market: true, policy: policy, seed: token(16)}
+	k := identity{plan: &transferPlan{source: b.Protocol}, uid: uid, multiplier: 10000, market: true, policy: policy, seed: token(16)}
 	p, err := s.bestOffer(ctx, k, b.Model, "", b.Output, b.Compact)
 	if err != nil {
 		return err
@@ -134,10 +143,8 @@ func (s *Server) bestOffer(ctx context.Context, k identity, model, previous stri
 	}
 	rule := k.policy.rule(model)
 	var metrics map[signalKey]quality
-	path := "/v1/responses"
-	if compact {
-		path += "/compact"
-	}
+	path := k.plan.inboundPath(compact)
+	pools.plan = k.plan
 	if k.policy.strategy() == "quality" {
 		metrics, err = s.marketQuality(ctx, model, path)
 		if err != nil {
@@ -164,6 +171,7 @@ func (s *Server) bestOffer(ctx context.Context, k identity, model, previous stri
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	problem := ""
+	incompatible := false
 	for i, offer := range offers {
 		p := offer.price
 		r, switched, issue := s.chooseRoute(ctx, pools, p.Provider, model, compact, k.bound, k.seed, k.policy.Fallback && i+1 < len(offers))
@@ -171,6 +179,10 @@ func (s *Server) bestOffer(ctx context.Context, k identity, model, previous stri
 			skipped = append(skipped, routeSkip{p.Provider, issue})
 			if previous != "" {
 				break
+			}
+			if issue == "protocol" {
+				incompatible = true
+				continue
 			}
 			if issue != "missing" {
 				if !k.policy.Fallback {
@@ -194,6 +206,9 @@ func (s *Server) bestOffer(ctx context.Context, k identity, model, previous stri
 	}
 	if problem != "" {
 		return price{}, routeUnavailable(problem)
+	}
+	if incompatible {
+		return price{}, routeUnavailable("protocol")
 	}
 	if len(prices) > 0 && len(offers) == 0 {
 		return price{}, fail(403, "没有满足密钥商家范围和限价的报价")

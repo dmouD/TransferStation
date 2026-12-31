@@ -2,6 +2,7 @@
 import { Store } from "lucide-react";
 import type { Row } from "./api";
 import type { Action } from "./forms";
+import type { Protocol } from "./protocols";
 
 /** subscribed 是登录用户的订阅状态，configured 和 subscribers 仅在运营视图返回。 */
 export interface Provider {
@@ -15,7 +16,21 @@ export interface Provider {
 }
 /** missing 表示没有线路具备对应能力。unavailable 表示线路具备能力但已停用或冷却。 */
 type Availability = "available" | "missing" | "unavailable";
-/** 报价编号关联不可变版本。近一小时的质量按接口分列，成功率为万分比，耗时是整次响应中位数。 */
+
+/** Compact 只对应 Responses 的压缩端点，不能和其他协议同时选中。 */
+export type OfferEndpoint = Protocol | "compact";
+
+/** 最近一小时的同一型号、同一接口样本。成功率为万分比，耗时为整次成功响应中位数（毫秒）。 */
+interface Quality {
+  availability?: Availability;
+  available?: boolean;
+  samples?: number;
+  success_bps?: number | null;
+  latency_ms?: number | null;
+}
+type Prefix = "" | `${Exclude<OfferEndpoint, "responses">}_`;
+
+/** 报价编号关联不可变版本。只有普通 Responses 使用无前缀字段；旧目录可能缺少其他接口的统计。 */
 export type Offer = Row & {
   id: number;
   provider: string;
@@ -23,16 +38,8 @@ export type Offer = Row & {
   context_limit: number;
   output_limit: number;
   compact: boolean;
-  availability?: Availability;
-  available?: boolean;
-  samples?: number;
-  success_bps?: number | null;
-  latency_ms?: number | null;
-  compact_availability?: Availability;
-  compact_available?: boolean;
-  compact_samples?: number;
-  compact_success_bps?: number | null;
-  compact_latency_ms?: number | null;
+} & {
+  [Field in keyof Quality as `${Prefix}${Field}`]: Quality[Field];
 };
 /** 同一目录在客户与运营接口的字段范围不同，后端单独授权并裁剪采购字段。 */
 export interface MarketData {
