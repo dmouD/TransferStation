@@ -150,9 +150,7 @@ pre {
 .header .actions {
   gap: 6px;
 }
-.header .ant-btn-primary {
-  padding-inline: 22px;
-}
+
 .hero {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -213,9 +211,7 @@ em {
 .hero .actions {
   margin-top: 32px;
 }
-.hero .ant-btn {
-  padding-inline: 23px;
-}
+
 .art {
   width: 100%;
   display: block;
@@ -295,11 +291,6 @@ em {
 .chip {
   margin-left: 10px;
 }
-#guide .ant-segmented {
-  margin: 20px 0 8px;
-  max-width: 100%;
-  overflow: auto;
-}
 .code {
   background: #1c1c2e;
   color: #e3defe;
@@ -313,7 +304,7 @@ em {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.code .ant-btn {
+.code .copyCode {
   position: absolute;
   right: 10px;
   top: 10px;
@@ -343,7 +334,7 @@ footer a,
   font-size: 20px;
   margin: 28px 0 10px;
 }
-.terms .ant-btn {
+.terms .action {
   margin-top: 28px;
 }
 .inline {
@@ -661,7 +652,6 @@ dd {
   }
 }
 @media (max-width: 830px) {
-  .header nav,
   aside {
     display: none;
   }
@@ -685,14 +675,8 @@ dd {
   .hero h1 {
     font-size: 44px;
   }
-  .hero .ant-btn {
-    padding-inline: 14px;
-  }
 }
 @media (max-width: 680px) {
-  .header > .site {
-    height: 64px;
-  }
   .header .actions {
     gap: 0;
   }
@@ -703,11 +687,6 @@ dd {
   .brand img {
     width: 29px;
     height: 29px;
-  }
-  .header .ant-btn,
-  .header .ant-btn-primary {
-    padding: 6px 10px;
-    font-size: 13px;
   }
   .hero {
     display: flex;
@@ -792,10 +771,7 @@ dd {
   .sticky {
     position: static;
   }
-  #guide .ant-segmented-item-label {
-    padding-inline: 7px;
-    font-size: 12px;
-  }
+
   .code {
     padding: 18px;
   }
@@ -827,4 +803,395 @@ dd {
 footer {
   flex-wrap: wrap;
   gap: 12px;
+}
+
+/* 公开页面不依赖控制台的运行时 CSS。在客户端脚本和接口未加载时也能按原布局阅读。 */
+.publicSite {
+  display: flex;
+  min-height: 100dvh;
+  flex-direction: column;
+}
+.publicSite .site {
+  margin-block: 0;
+}
+.publicSite main {
+  flex: 1;
+}
+.publicSite a,
+.accountEntry a {
+  color: inherit;
+  text-decoration: none;
+}
+.publicSite a:hover,
+.publicSite .plain:hover,
+.header nav a[aria-current] {
+  color: var(--accent);
+}
+.publicSite footer {
+  margin-top: 64px;
+}
+.action,
+.plain,
+.copyCode,
+.clientNav a,
+.clientNav button,
+.otpToggle {
+  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  border: none;
+  background: none;
+  color: inherit;
+}
+.action,
+.plain {
+  font-size: 14px;
+  font-weight: 500;
+  border-radius: 9px;
+  padding: 0 14px;
+  min-height: 38px;
+}
+.publicSite .action {
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.publicSite .action:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.publicSite .action.primary {
+  background: #6142eb;
+  color: white;
+  padding-inline: 22px;
+  border-color: transparent;
+  box-shadow: 0 3px 8px #6446dc19;
+}
+.publicSite .action.primary:hover {
+  background: #5032d0;
+}
+.hero .actions .action {
+  padding-inline: 23px;
+  font-size: 16px;
+  min-height: 46px;
+}
+.header nav a {
+  padding-block: 5px;
+  position: relative;
+}
+.header nav a[aria-current]::after {
+  content: "";
+  position: absolute;
+  bottom: -5px;
+  left: 20%;
+  right: 20%;
+  height: 2px;
+  background: var(--accent);
+  border-radius: 4px;
+}
+.notice,
+.catalogNotice {
+  background: var(--tint);
+  color: var(--accent);
+  padding: 16px 20px;
+  border-radius: 12px;
+  margin-top: 24px;
+}
+.publicSite .subpage {
+  padding-top: 62px;
+}
+.site.subpage section {
+  padding: 0;
+}
+.subpage h1,
+.terms h1 {
+  font-size: clamp(30px, 3.4vw, 46px);
+  letter-spacing: -0.04em;
+  line-height: 1.35;
+  margin-bottom: 12px;
+}
+.subpage .eyebrow {
+  margin-bottom: 20px;
+}
+.subpage h2 {
+  font-size: 22px;
+}
+.subpage > p {
+  font-size: 16px;
+}
+.subpage p,
+.terms p,
+.subpage ol {
+  line-height: 1.95;
+}
+.subpage .crumb,
+.subpage p a,
+.subpage li a,
+.ant-app #guide .note a {
+  color: var(--accent);
+}
+.subpage .crumb:hover,
+.subpage p a:hover,
+.subpage li a:hover {
+  text-decoration: underline;
+}
+.explain {
+  padding: 28px 32px;
+  background: var(--surface);
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  margin-top: 30px;
+}
+.explain ol {
+  padding-left: 22px;
+  margin-bottom: 0;
+}
+.explain p,
+.explain li {
+  margin-top: 10px;
+}
+.explain .action,
+.tutorial .action {
+  margin-top: 22px;
+}
+.explain code,
+.tutorial p code {
+  color: var(--accent);
+  font-size: 0.92em;
+  overflow-wrap: anywhere;
+}
+.formula {
+  margin-top: 14px;
+  padding: 14px;
+  background: var(--panel);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 8px 8px 0;
+}
+.guideGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+  margin: 30px 0;
+}
+.publicSite .guideGrid a {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 26px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+}
+.publicSite .guideGrid a:hover {
+  border-color: var(--accent);
+}
+.guideGrid h2 {
+  font-size: 20px;
+  margin-bottom: 4px;
+  letter-spacing: -0.4px;
+}
+.guideGrid p {
+  font-size: 14px;
+}
+.guideGrid svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.guideGrid svg:first-child {
+  box-sizing: content-box;
+  padding: 14px;
+  background: var(--tint);
+  border-radius: 14px;
+}
+.guideGrid svg:last-child {
+  margin-left: auto;
+}
+.tutorial {
+  max-width: 850px;
+}
+.tutorial > svg {
+  vertical-align: middle;
+  color: var(--sub);
+  margin: 0 6px;
+}
+.tutorial h1 {
+  margin-top: 16px;
+}
+.tutorial h2 {
+  margin: 28px 0 8px;
+}
+.clientNav {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 22px 0 16px;
+}
+.clientNav button,
+.publicSite .clientNav a {
+  color: var(--sub);
+  font-weight: 500;
+  font-size: 14px;
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.clientNav button[aria-pressed="true"],
+.publicSite .clientNav a[aria-current],
+.clientNav button:hover,
+.publicSite .clientNav a:hover {
+  color: var(--accent);
+  background: var(--tint);
+  border-color: transparent;
+}
+.code .copyCode {
+  top: 12px;
+  right: 12px;
+  background: #39394e;
+  font-size: 13px;
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+.code pre {
+  line-height: 1.8;
+  padding-right: 88px;
+}
+.accountEntry {
+  padding: 22px 5%;
+  background: var(--panel);
+  min-height: 100dvh;
+}
+.adminOtp {
+  margin: -5px 0 20px;
+}
+.otpToggle {
+  color: var(--sub);
+  font-size: 14px;
+  padding: 3px 0;
+}
+.otpToggle[aria-expanded="true"] {
+  color: var(--accent);
+}
+.otpToggle[aria-expanded="true"] svg:last-child {
+  transform: rotate(180deg);
+}
+.adminOtp .ant-form-item {
+  margin: 12px 0 0;
+}
+.adminOtp .ant-form-item-extra {
+  margin-top: 8px;
+  font-size: 13px;
+}
+/* 无脚本时可直接选取配置文本，隐藏依赖浏览器交互的按钮。 */
+@media (scripting: none) {
+  .publicSite button,
+  .catalogNotice span {
+    display: none;
+  }
+  .publicSite .code pre {
+    padding: 0;
+  }
+}
+
+@media (max-width: 830px) {
+  .header > .site {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 14px 0 10px;
+  }
+  .header nav {
+    display: flex;
+    order: 3;
+    justify-content: space-between;
+    width: 100%;
+    padding: 12px 6% 2px;
+    gap: 10px;
+  }
+  .hero .actions .action {
+    padding-inline: 15px;
+  }
+  .guideGrid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 680px) {
+  .publicSite .header .action,
+  .header .plain {
+    padding-inline: 9px;
+    min-height: 34px;
+    font-size: 13px;
+  }
+  .publicSite .subpage {
+    padding-top: 34px;
+  }
+  .publicSite footer {
+    margin-top: 38px;
+  }
+  .publicSite footer span {
+    order: 3;
+    width: 100%;
+  }
+  .publicSite .guideGrid a {
+    gap: 12px;
+    padding: 20px 16px;
+  }
+  .guideGrid svg:first-child {
+    padding: 10px;
+  }
+  .guideGrid p {
+    font-size: 13px;
+    line-height: 1.7;
+  }
+  .explain {
+    padding: 20px;
+  }
+  .clientNav {
+    gap: 5px;
+  }
+  .clientNav button,
+  .publicSite .clientNav a {
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+  .code pre {
+    padding: 32px 0 0;
+  }
+  .subpage h2 {
+    font-size: 19px;
+  }
+  .subpage .prices thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .subpage .prices table,
+  .subpage .prices tr,
+  .subpage .prices tbody {
+    display: block;
+  }
+  .subpage .prices td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 16px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: 13px;
+  }
+  .subpage .prices td:first-child {
+    font-size: 16px;
+    padding-block: 14px;
+    background: var(--panel);
+  }
+  .subpage .prices td:not(:first-child)::before {
+    content: attr(data-label);
+    color: var(--sub);
+  }
 }

@@ -1,26 +1,44 @@
-/** 公开页面从服务端加载可售型号。所有接入示例都用占位密钥，避免复制配置时泄露客户凭证。 */
-import { useState } from "react";
-import { Alert, App, Button, Form, Input, Modal, Segmented } from "antd";
+/** 对公开页面进行静态渲染并在浏览器补充实时信息。构建过程不读取用户、价格快照和工作空间密钥。 */
+import { useEffect, useState } from "react";
 import {
   ArrowRight,
   BookOpen,
-  ChevronRight,
   Terminal,
   Layers,
   ShieldCheck,
   Activity,
+  Sun,
+  Moon,
+  Copy,
+  Check,
+  ChevronRight,
+  CodeXml,
+  SquareTerminal,
+  Workflow,
+  Braces,
 } from "lucide-react";
 import { api, hold, money, type PublicInfo } from "./api";
-import { CopyButton } from "./common";
 import { StackArt } from "./art";
+import { Brand } from "./brand";
+import { useTheme } from "./theme";
+import { pages, guides, type GuideName, type PublicPath } from "./pages";
 
-/** HTML 锚点由路由切换后滚动定位，同一套价目表同时用于控制台与官网。 */
-export function Prices({ info }: { info: PublicInfo }) {
+/** 公开价格与控制台共用一个组件。静态 HTML 只描述计费逻辑，金额从实时目录取得。 */
+export function Prices({
+  info,
+  standalone = false,
+  failed = false,
+}: {
+  info?: PublicInfo;
+  standalone?: boolean;
+  failed?: boolean;
+}) {
+  const Heading = standalone ? "h1" : "h2";
   return (
     <section className="prices" id="prices">
       <div className="sectionTop">
         <div>
-          <h2>模型价格</h2>
+          <Heading>模型价格</Heading>
           <p>按实际用量计费，单位为人民币元 / 百万 Token</p>
         </div>
         <span className="capsule">
@@ -28,7 +46,20 @@ export function Prices({ info }: { info: PublicInfo }) {
           标准档
         </span>
       </div>
-      {info.prices.length ? (
+      {!info ? (
+        <p className="catalogNotice" role="status">
+          {failed ? (
+            "暂时无法读取实时价格，请刷新后重试。"
+          ) : (
+            <>
+              <span>正在读取最新模型和价格…</span>
+              <noscript>
+                启用 JavaScript 后可查看当前开放模型、单价和最高预留金额。
+              </noscript>
+            </>
+          )}
+        </p>
+      ) : info.prices.length ? (
         <div className="tableWrap">
           <table>
             <thead>
@@ -52,11 +83,11 @@ export function Prices({ info }: { info: PublicInfo }) {
                     <strong>{p.model}</strong>
                     {p.compact && <span className="chip">Compact</span>}
                   </td>
-                  <td>{money(p.input)}</td>
-                  <td>{money(p.cached)}</td>
-                  <td>{money(p.output)}</td>
-                  <td>{money(hold(p))}</td>
-                  <td>
+                  <td data-label="未缓存输入">{money(p.input)}</td>
+                  <td data-label="缓存输入">{money(p.cached)}</td>
+                  <td data-label="输出">{money(p.output)}</td>
+                  <td data-label="最高预留 / 次">{money(hold(p))}</td>
+                  <td data-label="上下文 / 输出上限">
                     {Number(p.context_limit).toLocaleString()} /{" "}
                     {Number(p.output_limit).toLocaleString()}
                   </td>
@@ -70,18 +101,108 @@ export function Prices({ info }: { info: PublicInfo }) {
       )}
       <p className="note">
         请求前按完整上下文和输出上限冻结余额，结算后释放差额。未报告缓存明细时按未缓存输入计费。用量不明时最多待核约
-        30 分钟。
+        30 分钟。仅标有 Compact 的模型支持远程压缩。
       </p>
     </section>
   );
 }
 
-/** 接入指南禁用客户端自动重试，避免在长推理断开后再次发起计费请求。 */
-export function Guide({ info }: { info: PublicInfo }) {
-  const [tab, setTab] = useState("Codex");
-  const url = location.origin + "/v1",
-    model = String(info.prices[0]?.model ?? "MODEL_ID");
-  const snippets: Record<string, string> = {
+/** 首页只介绍服务，价格与具体教程通过普通链接访问。 */
+function Home({ info, logged }: { info?: PublicInfo; logged: boolean }) {
+  return (
+    <main className="site">
+      {info?.settings.announcement && (
+        <p className="notice">{info.settings.announcement}</p>
+      )}
+      <div className="hero">
+        <div className="intro">
+          <div className="eyebrow">
+            <Terminal size={16} /> CODEX · RESPONSES API
+          </div>
+          <h1>
+            一个密钥，
+            <br />
+            接入 <em>Codex</em>
+          </h1>
+          <p>
+            为开发者提供统一的 Responses API 入口。
+            <br />
+            按量付费，每次调用的用量和费用都清晰可查。
+          </p>
+          <div className="actions">
+            <a
+              className="action primary"
+              href={logged ? "/app/#overview" : "/app/#register"}
+            >
+              {logged ? "进入控制台" : "开始使用"}
+              <ArrowRight size={17} />
+            </a>
+            <a className="action" href="/guide/">
+              <BookOpen size={17} />
+              接入指南
+            </a>
+          </div>
+        </div>
+        <StackArt />
+      </div>
+      <div className="features">
+        {[
+          [Terminal, "原生 Responses", "流式输出与本地工具调用"],
+          [Activity, "透明计费", "区分输入、缓存和输出用量"],
+          [ShieldCheck, "额度可控", "独立设置每把密钥的消费上限"],
+        ].map(([Icon, x, y]) => {
+          const Item = Icon as typeof Terminal;
+          return (
+            <div key={String(x)}>
+              <i>
+                <Item size={21} />
+              </i>
+              <div>
+                <b>{String(x)}</b>
+                <small>{String(y)}</small>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </main>
+  );
+}
+
+/** 服务规则同时告知用户异常扣费窗口、信息保留边界及争议处理所需的最小信息。 */
+function Terms({ info }: { info?: PublicInfo }) {
+  return (
+    <main className="site terms">
+      <h1>使用条款与隐私</h1>
+      <h2>服务范围</h2>
+      <p>
+        本服务提供按量计费的开发工具接口。仅限合法、获得授权的用途。禁止欺诈、恶意自动化、侵权或滥用资源。异常请求可能被限流或暂停服务。
+      </p>
+      <h2>计费与退款</h2>
+      <p>
+        预付余额经兑换码入账，按请求发出时的价目表和上游报告用量扣费。断线、失败或取消仍可能计费。无法核实用量时，冻结金额在约
+        30 分钟后释放。账单有误请在 30
+        日内提供请求编号申请核查，核实后按原消费金额退回余额。
+      </p>
+      <h2>信息处理</h2>
+      <p>
+        请求内容经服务和上游供应商处理，请勿提交未获授权的敏感信息。本站默认不保存对话正文。账号、账务、审计数据用于履约与核查，请求明细保存
+        30 天。会话使用必要 Cookie。请妥善保管 API 密钥。
+      </p>
+      <h2>购买、申诉与隐私联系</h2>
+      <p>{info?.settings.purchase || "请联系向您发放兑换码的管理员。"}</p>
+      <a className="action" href="/">
+        返回首页
+      </a>
+    </main>
+  );
+}
+
+/** 客户端示例在构建时以公开域名为基准，浏览器中用当前域名和最新可售模型替换占位值。 */
+function example(tab: GuideName, origin: string, info?: PublicInfo) {
+  const url = origin + "/v1",
+    model = String(info?.prices[0]?.model ?? "MODEL_ID");
+  const snippets: Record<GuideName, string> = {
     Codex: [
       'model_provider = "station"',
       'model = "' + model + '"',
@@ -109,282 +230,325 @@ export function Guide({ info }: { info: PublicInfo }) {
       "",
       'client = OpenAI(base_url="' + url + '", max_retries=0)',
       "response = client.responses.create(",
-      '    model="' + model + '", input="Hello" ',
+      '    model="' + model + '", input="Hello"',
       ")",
       "print(response.output_text)",
     ].join("\n"),
     curl: [
-      "curl -N " + url + "/responses",
+      "curl " +
+        url +
+        '/models -H "Authorization: Bearer $OPENAI_API_KEY"\n\n' +
+        "curl -N " +
+        url +
+        "/responses",
       '-H "Authorization: Bearer $OPENAI_API_KEY"',
       '-H "Content-Type: application/json"',
       "-d '" + JSON.stringify({ model, input: "Hello", stream: true }) + "'",
     ].join(" "),
   };
+  return snippets[tab];
+}
+
+const icons = {
+  Codex: SquareTerminal,
+  "CC Switch": Workflow,
+  "Python SDK": Braces,
+  curl: CodeXml,
+};
+
+/** 无脚本时保留可读可选的示例，复制只在浏览器接管后启用。 */
+function Snippet({ text }: { text: string }) {
+  const [status, setStatus] = useState("");
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus("已复制");
+    } catch {
+      setStatus("请选择文字复制");
+    }
+    setTimeout(() => setStatus(""), 2000);
+  };
+  return (
+    <div className="code">
+      <button
+        className="copyCode"
+        type="button"
+        onClick={copy}
+        aria-label="复制示例"
+      >
+        {status === "已复制" ? <Check size={15} /> : <Copy size={15} />}
+        <span aria-live="polite">{status || "复制"}</span>
+      </button>
+      <pre>
+        <code>{text}</code>
+      </pre>
+    </div>
+  );
+}
+
+/** 控制台内保留原位切换，公开教程使用真实链接，让每个客户端都有可分享的地址。 */
+export function Guide({ info }: { info: PublicInfo }) {
+  const [active, setActive] = useState<GuideName>("Codex");
+  const guide = guides.find((x) => x.name === active)!;
   return (
     <section id="guide">
       <h2>接入指南</h2>
       <p>
-        创建 API 密钥后，将它设为本机环境变量 <code>OPENAI_API_KEY</code>
-        。只通过受信任的客户端使用。
+        请先将客户密钥设置为本机环境变量 <code>OPENAI_API_KEY</code>。
       </p>
-      <Segmented
-        options={Object.keys(snippets)}
-        value={tab}
-        onChange={setTab}
-      />
-      <p>
-        {tab === "Codex"
-          ? "将以下配置合并到 ~/.codex/config.toml，重启 Codex 后生效。"
-          : tab === "CC Switch"
-            ? "在 CC Switch 中添加供应商，保存后切换至此配置。"
-            : tab === "Python SDK"
-              ? "安装 openai 包后运行以下代码。"
-              : "在终端执行以下命令测试流式输出。"}
-      </p>
-      <div className="code">
-        <CopyButton text={snippets[tab]} />
-        <pre>{snippets[tab]}</pre>
+      <div className="clientNav">
+        {guides.map((item) => (
+          <button
+            key={item.name}
+            aria-pressed={active === item.name}
+            onClick={() => setActive(item.name)}
+          >
+            {item.name}
+          </button>
+        ))}
       </div>
+      <p>{guide.setup}</p>
+      <Snippet text={example(active, location.origin, info)} />
       <p className="note">
-        支持 Responses 和 SSE 流式输出。仅已标注 Compact
-        的模型支持远程压缩。首次测试会消耗余额。
+        真实测试会消耗余额。<a href={guide.path}>查看完整教程 →</a>
       </p>
     </section>
   );
 }
 
-/** 首页在未发布价格时明确展示空状态，避免伪造可用模型、吞吐量或服务承诺。 */
-export function Home({ info, logged }: { info: PublicInfo; logged: boolean }) {
+/** 公开指南首页提供准备步骤，按应用选择教程，每篇教程可直接访问、复制和交叉导航。 */
+function GuidePage({
+  path,
+  info,
+  origin,
+}: {
+  path: PublicPath;
+  info?: PublicInfo;
+  origin: string;
+}) {
+  const current = guides.find((item) => item.path === path);
+  if (!current)
+    return (
+      <main className="site subpage">
+        <div className="eyebrow">
+          <BookOpen size={15} />
+          RESPONSES API
+        </div>
+        <h1>接入指南</h1>
+        <p>选择你的客户端，按对应教程配置 API 地址、密钥和模型。</p>
+        <div className="guideGrid">
+          {guides.map((item) => {
+            const Icon = icons[item.name];
+            return (
+              <a href={item.path} key={item.path}>
+                <Icon size={23} />
+                <div>
+                  <h2>{item.name}</h2>
+                  <p>{item.blurb}</p>
+                </div>
+                <ChevronRight size={19} />
+              </a>
+            );
+          })}
+        </div>
+        <div className="explain">
+          <h2>开始前的准备</h2>
+          <ol>
+            <li>
+              <a href="/app/#register">注册账号</a>{" "}
+              并验证邮箱，在充值中心兑换余额。
+            </li>
+            <li>
+              在 <a href="/app/#keys">API 密钥</a>{" "}
+              中创建客户密钥并立即保存。不要将密钥提交到代码仓库。
+            </li>
+            <li>
+              查看 <a href="/prices/">模型价格</a>，选用已开放的模型。API 基址为{" "}
+              <code>{origin}/v1</code>。
+            </li>
+          </ol>
+        </div>
+      </main>
+    );
   return (
-    <main className="site">
-      {info.settings.announcement && (
-        <Alert type="info" title={info.settings.announcement} showIcon />
-      )}
-      <div className="hero">
-        <div className="intro">
-          <div className="eyebrow">
-            <Terminal size={16} /> CODEX · RESPONSES API
-          </div>
-          <h1>
-            一个密钥，
-            <br />
-            接入 <em>Codex</em>
-          </h1>
-          <p>
-            为开发者提供统一的 Responses API 入口。
-            <br />
-            按量付费，每次调用的用量和费用都清晰可查。
-          </p>
+    <main className="site subpage tutorial">
+      <a className="crumb" href="/guide/">
+        接入指南
+      </a>
+      <ChevronRight size={14} />
+      {current.name}
+      <h1>{pages[path].title}</h1>
+      <nav className="clientNav" aria-label="客户端教程">
+        {guides.map((item) => (
+          <a
+            key={item.path}
+            href={item.path}
+            aria-current={item === current ? "page" : undefined}
+          >
+            {item.name}
+          </a>
+        ))}
+      </nav>
+      <h2>1. 准备密钥和模型</h2>
+      <p>
+        在 <a href="/app/#keys">控制台</a> 创建 API 密钥。
+        {current.name !== "CC Switch" && (
+          <>
+            把它设置为本机环境变量 <code>OPENAI_API_KEY</code>。
+          </>
+        )}
+        请从 <a href="/prices/">模型价格</a>{" "}
+        页面选择已开放的模型，替换示例中的模型名。实际调用将消耗余额。
+      </p>
+      <h2>2. 配置 {current.name}</h2>
+      <p>{current.setup}</p>
+      <Snippet text={example(current.name, origin, info)} />
+      <h2>3. 验证调用</h2>
+      <p>{current.check}</p>
+      <a className="action" href="/app/#requests">
+        查看使用记录
+        <ArrowRight size={16} />
+      </a>
+    </main>
+  );
+}
+
+/** 价目表来自公开接口，静态示例只使用 Token 数演示算法，避免硬编码或虚构售价。 */
+function Pricing({ info, failed }: { info?: PublicInfo; failed: boolean }) {
+  return (
+    <main className="site subpage">
+      <Prices standalone info={info} failed={failed} />
+      <div className="explain">
+        <h2>一次请求怎么算钱？</h2>
+        <p>
+          输入总量已经包含缓存命中的部分。先从输入中扣除命中量，再分别计算未缓存输入、缓存输入和输出费用。
+        </p>
+        <p>
+          例如，输入 1,000 个 Token，其中 800 个命中缓存，输出 100
+          个。本次费用按以下方式计算。
+        </p>
+        <div className="formula">
+          （200 × 未缓存输入单价 + 800 × 缓存输入单价 + 100 × 输出单价）÷
+          1,000,000
+        </div>
+        <p>
+          每次请求只在合计后向上取整至 0.000001
+          元。断线或主动取消时，如已收到可信用量，仍按实结算。
+        </p>
+        <a className="action primary" href="/guide/">
+          查看接入指南
+          <ArrowRight size={16} />
+        </a>
+      </div>
+    </main>
+  );
+}
+
+const nav = [
+  ["/", "首页"],
+  ["/prices/", "模型价格"],
+  ["/guide/", "接入指南"],
+] as const;
+const services: Record<string, string> = {
+  recent: "过去 15 分钟有成功调用",
+  unknown: "近 15 分钟暂无成功记录",
+  paused: "服务暂停",
+  unlisted: "模型暂未开放",
+};
+
+/** 静态 HTML 与首次浏览器渲染共用页面。当接口离线时保留导航与教程，后台数据只在挂载后获取。 */
+export function PublicSite({
+  path,
+  site,
+  origin,
+}: {
+  path: PublicPath;
+  site: string;
+  origin: string;
+}) {
+  const [info, setInfo] = useState<PublicInfo>();
+  const [logged, setLogged] = useState(false),
+    [failed, setFailed] = useState(false);
+  const { dark, flip } = useTheme();
+  const [base, setBase] = useState(origin);
+  useEffect(() => {
+    const controller = new AbortController();
+    setBase(location.origin);
+    api<PublicInfo>("public", undefined, controller.signal)
+      .then((pub) => {
+        setInfo(pub);
+        document.title = pages[path].title + " | " + pub.settings.site;
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(true);
+      });
+    api("me", undefined, controller.signal)
+      .then(() => setLogged(true))
+      .catch(() => setLogged(false));
+    return () => controller.abort();
+  }, [path]);
+  return (
+    <div className="publicSite">
+      <header className="header">
+        <div className="site">
+          <Brand site={info?.settings.site || site} />
+          <nav aria-label="主导航">
+            {nav.map(([url, title]) => (
+              <a
+                key={url}
+                href={url}
+                aria-current={
+                  url === path || (url === "/guide/" && path.startsWith(url))
+                    ? "page"
+                    : undefined
+                }
+              >
+                {title}
+              </a>
+            ))}
+          </nav>
           <div className="actions">
-            <Button
-              type="primary"
-              size="large"
-              href={logged ? "#overview" : "#register"}
+            <button
+              className="plain"
+              type="button"
+              aria-label="切换主题"
+              onClick={flip}
             >
-              {logged ? "进入控制台" : "开始使用"}
-              <ArrowRight size={17} />
-            </Button>
-            <Button size="large" href="#guide">
-              <BookOpen size={17} />
-              接入指南
-            </Button>
+              {dark ? <Sun size={18} /> : <Moon size={18} />}
+            </button>
+            {logged ? (
+              <a href="/app/#overview" className="action primary">
+                控制台
+              </a>
+            ) : (
+              <>
+                <a className="plain" href="/app/#login">
+                  登录
+                </a>
+                <a className="action primary" href="/app/#register">
+                  注册
+                </a>
+              </>
+            )}
           </div>
         </div>
-        <StackArt />
-      </div>
-      <div className="features">
-        {[
-          [Terminal, "原生 Responses", "流式输出与本地工具调用"],
-          [Activity, "透明计费", "区分输入、缓存和输出用量"],
-          [ShieldCheck, "额度可控", "独立设置每把密钥的消费上限"],
-        ].map(([Icon, x, y]) => {
-          const Item = Icon as typeof Terminal;
-          return (
-            <div key={String(x)}>
-              <i>
-                <Item size={21} />
-              </i>
-              <div>
-                <b>{String(x)}</b>
-                <small>{String(y)}</small>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-      <Prices info={info} />
-      <Guide info={info} />
-      <footer>
-        <b>{info.settings.site}</b>
-        <span>
-          {
-            {
-              recent: "过去 15 分钟有成功调用",
-              unknown: "近 15 分钟暂无成功记录",
-              paused: "服务暂停",
-              unlisted: "模型暂未开放",
-            }[info.settings.service]
-          }
-        </span>
-        <a href="#terms">
+      </header>
+      {path === "/" ? (
+        <Home info={info} logged={logged} />
+      ) : path === "/terms/" ? (
+        <Terms info={info} />
+      ) : path === "/prices/" ? (
+        <Pricing info={info} failed={failed} />
+      ) : (
+        <GuidePage path={path} origin={base} info={info} />
+      )}
+      <footer className="site">
+        <b>{info?.settings.site || site}</b>
+        <span>{info && services[info.settings.service]}</span>
+        <a href="/terms/">
           使用条款与隐私 <ChevronRight size={14} />
         </a>
       </footer>
-    </main>
-  );
-}
-
-/** 服务规则同时告知用户异常扣费窗口、信息保留边界及争议处理所需的最小信息。 */
-export function Terms({ info }: { info: PublicInfo }) {
-  return (
-    <main className="site terms">
-      <h1>使用条款与隐私</h1>
-      <h2>服务范围</h2>
-      <p>
-        本服务提供按量计费的开发工具接口。仅限合法、获得授权的用途。禁止欺诈、恶意自动化、侵权或滥用资源。异常请求可能被限流或暂停服务。
-      </p>
-      <h2>计费与退款</h2>
-      <p>
-        预付余额经兑换码入账，按请求发出时的价目表和上游报告用量扣费。断线、失败或取消仍可能计费。无法核实用量时，冻结金额在约
-        30 分钟后释放。账单有误请在 30
-        日内提供请求编号申请核查，核实后按原消费金额退回余额。
-      </p>
-      <h2>信息处理</h2>
-      <p>
-        请求内容经服务和上游供应商处理，请勿提交未获授权的敏感信息。本站默认不保存对话正文。账号、账务、审计数据用于履约与核查，请求明细保存
-        30 天。会话使用必要 Cookie。请妥善保管 API 密钥。
-      </p>
-      <h2>购买、申诉与隐私联系</h2>
-      <p>{info.settings.purchase || "请联系向您发放兑换码的管理员。"}</p>
-      <Button href="#home">返回首页</Button>
-    </main>
-  );
-}
-
-/** 登录、注册与找回密码共用入口。仅在本地邮件替身模式下，接口才会把验证码直接填入表单。 */
-export function Auth({
-  mode,
-  info,
-  done,
-}: {
-  mode: string;
-  info: PublicInfo;
-  done: () => Promise<void>;
-}) {
-  const { message } = App.useApp();
-  const [form] = Form.useForm();
-  const [busy, setBusy] = useState(false);
-  const [sending, setSending] = useState(false);
-  const login = mode === "login",
-    register = mode === "register",
-    title = login ? "登录" : register ? "注册" : "重置密码";
-  const send = async () => {
-    setSending(true);
-    try {
-      await form.validateFields(["email"]);
-      const res = await api("auth/code", {
-        email: form.getFieldValue("email"),
-      });
-      if (res.local_code) form.setFieldValue("code", res.local_code);
-      message.success(
-        res.local_code ? "本机验证码已填入" : "验证码已发送，有效期为 10 分钟",
-      );
-    } catch (e) {
-      if (e instanceof Error) message.error(e.message);
-    } finally {
-      setSending(false);
-    }
-  };
-  const submit = async (values: object) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await api("auth/" + mode, values);
-      if (login) {
-        await done();
-        location.hash = "overview";
-      } else {
-        message.success(title + "成功，请登录");
-        location.hash = "login";
-      }
-    } catch (e) {
-      message.error((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Modal
-      title={title}
-      open
-      onCancel={() => (location.hash = "home")}
-      width={430}
-      footer={null}
-    >
-      {register && info.settings.registration !== "open" && (
-        <Alert
-          title={
-            info.settings.registration === "invite"
-              ? "目前仅限已邀请的邮箱注册"
-              : "暂停注册"
-          }
-          type="info"
-        />
-      )}
-      <Form layout="vertical" form={form} onFinish={submit} size="large">
-        <Form.Item
-          label="邮箱"
-          name="email"
-          rules={[
-            { required: true, type: "email", message: "请输入正确的邮箱" },
-          ]}
-        >
-          <Input autoComplete="email" />
-        </Form.Item>
-        <Form.Item
-          label={login ? "密码" : "新密码"}
-          name="password"
-          rules={[{ required: true, min: 10, message: "密码至少 10 位" }]}
-        >
-          <Input.Password
-            autoComplete={login ? "current-password" : "new-password"}
-          />
-        </Form.Item>
-        <div className="inline">
-          <Form.Item
-            label={login ? "管理员动态码（普通用户留空）" : "邮箱验证码"}
-            name="code"
-            rules={[{ required: !login, message: "请输入验证码" }]}
-          >
-            <Input autoComplete="one-time-code" inputMode="numeric" />
-          </Form.Item>
-          {!login && (
-            <Button loading={sending} onClick={send}>
-              发送验证码
-            </Button>
-          )}
-        </div>
-        {register && (
-          <p className="note">
-            注册即表示同意<a href="#terms">使用条款与隐私政策</a>
-          </p>
-        )}
-        <Button
-          block
-          type="primary"
-          htmlType="submit"
-          loading={busy}
-          disabled={register && info.settings.registration === "closed"}
-        >
-          {title}
-        </Button>
-      </Form>
-      <div className="authLinks">
-        <a href={login ? "#register" : "#login"}>
-          {login ? "注册账号" : "返回登录"}
-        </a>
-        {login && <a href="#reset">忘记密码</a>}
-      </div>
-    </Modal>
+    </div>
   );
 }

@@ -31,7 +31,11 @@ case "${1:-go}" in
   soak) (cd backend && TS_SOAK="${TS_SOAK:-30m}" go test -count=1 -timeout=40m -run '^TestSoak$' -v ./internal) ;;
   browser|demo)
     # 禁止使用继承的管理员、邮件配置和真实上游地址。端口已占用时必须退出，避免连到现有服务。
-    export TS_API_PORT=18210 TS_WEB_PORT=15321 TS_MOCK_PORT=18324
+    if [[ "$1" == browser ]]; then
+        export TS_API_PORT=18211 TS_WEB_PORT=15322 TS_MOCK_PORT=18325
+    else
+        export TS_API_PORT=18210 TS_WEB_PORT=15321 TS_MOCK_PORT=18324
+    fi
     export PORT="$TS_API_PORT" PUBLIC_ORIGIN="http://127.0.0.1:$TS_WEB_PORT" LOCAL_MAIL=1
     export DATABASE_URL="$TS_TEST_PG" REDIS_URL="$redis/3" APP_SECRET="$(openssl rand -hex 32)"
     export ADMIN_EMAIL=admin@example.test ADMIN_PASSWORD="$(openssl rand -hex 16)" ADMIN_TOTP_SECRET="$(openssl rand 20 | base32)"
@@ -41,6 +45,14 @@ case "${1:-go}" in
     "$tmp/station" & app=$!
     python3 tests/mock.py & mock=$!
     cd frontend
+    if [[ "$1" == browser ]]; then
+        # 浏览器验收使用独立的构建目录和 Vite 项目锁，避免用测试端口改写演示站的规范网址和静态资源。
+        # 只复用已安装依赖，不复制开发者的 .env、旧产物或登录资料。退出时随本轮临时目录回收。
+        mkdir "$tmp/frontend"
+        cp -R src public scripts e2e index.html package*.json *.config.ts tsconfig.json "$tmp/frontend/"
+        ln -s "$PWD/node_modules" "$tmp/frontend/node_modules"
+        cd "$tmp/frontend"
+    fi
     npm run build
     node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port "$TS_WEB_PORT" --strictPort & web=$!
     for i in {1..30}; do
