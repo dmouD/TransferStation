@@ -4,8 +4,9 @@ package wire
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
-	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -17,6 +18,8 @@ type Request struct {
 	MaxOutput int // Token 数，不超过服务端开放的模型上限。
 	Stream    bool
 	source    Protocol
+	compact   bool          // 只由固定入口设置。预扣采用模型上限，不能发送普通推理的输出控制项。
+	native    requestObject // 仅 Responses 保存已核验的原生结构。客户端身份已移除，后续只读。
 	shape     func() (*requestShape, error)
 }
 
@@ -49,10 +52,21 @@ var (
 
 // Parse 按入口协议取得实际输出上限和流式选项。limit 是服务端模型上限，单位为 Token。
 func Parse(p Protocol, body map[string]json.RawMessage, limit int) (*Request, error) {
+	return parseRequest(p, body, limit, false)
+}
+
+// ParseCompact 仅接受原生压缩接口的能力。固定输出上限由服务端型号提供，不接受流式请求。
+func ParseCompact(body map[string]json.RawMessage, limit int) (*Request, error) {
+	return parseRequest(Responses, body, limit, true)
+}
+
+// parseRequest 入口和出站共用一份按字段解码的快照。先验证原生结构，再按需判断是否能转换，
+// 避免未知扩展在所有跨协议线路都不兼容时直接进入原生线路。
+func parseRequest(p Protocol, body map[string]json.RawMessage, limit int, compact bool) (*Request, error) {
 	if !p.Valid() || body == nil || limit <= 0 {
 		return nil, errInvalid
 	}
-	r := &Request{source: p, MaxOutput: limit}
+	r := &Request{source: p, MaxOutput: limit, compact: compact}
 	if raw, ok := body["stream"]; ok {
 		if json.Unmarshal(raw, &r.Stream) != nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 			return nil, errInvalid
@@ -80,12 +94,26 @@ func Parse(p Protocol, body map[string]json.RawMessage, limit int) (*Request, er
 	} else if p == Messages {
 		return nil, errInvalid
 	}
-	// Responses 原生路径由网关校验，可能只带 previous_response_id 或使用专有工具。
-	// 仅在需要跨协议时检查可转换子集，筛选多条候选线路也只解析一次。复制键表，
-	// 避免网关随后替换模型名、缓存键等字段影响本次转换或污染其他候选。
-	snapshot := maps.Clone(body)
+	decoded, err := decodeFields(body)
+	if err != nil {
+		return nil, err
+	}
+	if p == Responses {
+		s := &requestShape{body: decoded}
+		if !s.readOptions(r, true) || !nativeResponses(decoded, compact) {
+			return nil, errInvalid
+		}
+		r.native = decoded
+	}
+	// 转换只修改顶层副本与单独复制的工具定义。原生快照须能在其他候选预检后照常编码。
 	r.shape = sync.OnceValues(func() (*requestShape, error) {
-		return r.parseShape(snapshot)
+		s := &requestShape{body: maps.Clone(decoded)}
+		if !s.readOptions(r, false) || !s.readTools(r.source) || !s.readHistory(r.source) {
+			return nil, errInvalid
+		}
+		// 所有历史别名已完成冲突检查，只保留回包真正需要的本轮允许集。
+		s.functions = nil
+		return s, nil
 	})
 	if p != Responses {
 		if _, err := r.shape(); err != nil {
@@ -95,35 +123,40 @@ func Parse(p Protocol, body map[string]json.RawMessage, limit int) (*Request, er
 	return r, nil
 }
 
-// parseShape 检查封闭的协议字段清单。工具定义、工具实参和用户文本处于不同语义层，
-// 只有协议对象本身需要过滤选择头、缓存和托管工具，不能递归删改业务参数的同名字段。
-func (r *Request) parseShape(raw map[string]json.RawMessage) (*requestShape, error) {
-	s := &requestShape{body: make(requestObject, len(raw))}
+// requestNumbers 让 v2 在遇到数字时按 json.Number 解码，避免将大整数或极小数舍入到
+// float64。ErrUnsupported 指示标准库继续使用选定类型的默认解码器，保留严格的对象键检查。
+var requestNumbers = jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *any) error {
+	if dec.PeekKind() == jsontext.KindNumber {
+		*dst = json.Number("")
+	}
+	return errors.ErrUnsupported
+}))
+
+// decodeFields 将各字段解码为独立数据。即使调用方只提供单个原始字段，仍要求字段内
+// 无重复键、非法 Unicode 或尾随数据，不把嵌套 RawMessage 直接交给上游。
+func decodeFields(raw map[string]json.RawMessage) (requestObject, error) {
+	body := make(requestObject, len(raw))
 	for key, data := range raw {
 		var v any
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.UseNumber()
-		if decoder.Decode(&v) != nil || decoder.Decode(new(any)) != io.EOF {
+		if jsonv2.Unmarshal(data, &v, requestNumbers) != nil {
 			return nil, errInvalid
 		}
-		s.body[key] = v
+		body[key] = v
 	}
-	if !s.readOptions(r) || !s.readTools(r.source) || !s.readHistory(r.source) {
-		return nil, errInvalid
-	}
-	// 所有历史别名已完成冲突检查，只保留回包真正需要的本轮允许集。
-	s.functions = nil
-	return s, nil
+	return body, nil
 }
 
 // Compatible 在选路时只检查已解析的历史、工具和少量生成参数，不序列化提示词。
-// Responses 原生请求由网关负责校验与编码，包括历史归属、Compact 和专有本地工具。
+// Compact 只能沿用原生线路。前序响应的归属仍须在网关结合真实客户身份检查。
 func (r *Request) Compatible(target Protocol) bool {
 	if r == nil || r.shape == nil || !r.source.Supports(target) {
 		return false
 	}
 	if r.source == target {
 		return true
+	}
+	if r.compact {
+		return false
 	}
 	s, err := r.shape()
 	return err == nil && s.foreignOptions(make(requestObject), r.source, target)
@@ -139,31 +172,43 @@ func (s *requestShape) foreignOptions(dst requestObject, source, target Protocol
 // 可针对同一份请求并发试算多种目标协议。失败只返回固定错误，不包含原始报文。
 func (r *Request) Encode(target Protocol, model, cacheKey, safetyID string) ([]byte, error) {
 	if r == nil || r.shape == nil || !r.source.Supports(target) || strings.TrimSpace(model) == "" ||
-		r.source == Responses && target == Responses {
+		r.compact && target != Responses {
 		return nil, errUnsupported
 	}
-	s, err := r.shape()
-	if err != nil {
-		return nil, err
-	}
 	var dst requestObject
-	if target == r.source {
-		dst = maps.Clone(s.body)
+	if target == Responses && r.source == Responses {
+		dst = maps.Clone(r.native)
 	} else {
-		dst = make(requestObject)
-		if !s.foreignOptions(dst, r.source, target) {
-			return nil, errUnsupported
+		s, err := r.shape()
+		if err != nil {
+			return nil, err
 		}
-		s.writeHistory(dst, target)
-		s.writeTools(dst, target)
+		if target == r.source {
+			dst = maps.Clone(s.body)
+		} else {
+			dst = make(requestObject)
+			if !s.foreignOptions(dst, r.source, target) {
+				return nil, errUnsupported
+			}
+			s.writeHistory(dst, target)
+			s.writeTools(dst, target)
+		}
 	}
 
 	// 预扣用的上限必须与实际发送的参数一致。Chat 的 n 默认就是 1，部分新模型
 	// 拒绝显式 n=1。流式强制索取最终 usage，即使调用方请求关闭，也不能失去计量。
-	dst["model"], dst["stream"] = model, r.Stream
+	dst["model"] = model
+	if !r.compact {
+		dst["stream"] = r.Stream
+	}
 	switch target {
 	case Responses:
-		dst["max_output_tokens"], dst["store"] = r.MaxOutput, false
+		if !r.compact {
+			dst["max_output_tokens"] = r.MaxOutput
+		}
+		if r.source != Responses {
+			dst["store"] = false
+		}
 	case Chat:
 		if _, legacy := dst["max_tokens"]; legacy {
 			dst["max_tokens"] = r.MaxOutput
@@ -184,7 +229,7 @@ func (r *Request) Encode(target Protocol, model, cacheKey, safetyID string) ([]b
 		if cacheKey != "" {
 			dst["prompt_cache_key"] = cacheKey
 		}
-		if safetyID != "" {
+		if safetyID != "" && !r.compact {
 			dst["safety_identifier"] = safetyID
 		}
 	}

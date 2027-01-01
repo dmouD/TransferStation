@@ -17,10 +17,12 @@ type transferPlan struct {
 	request    *wire.Request
 	compatible map[wire.Protocol]bool
 	preview    *previewBudget // 仅免费比价分配，按请求跨商家、线路和目录分页共享。
+	cacheKey   string         // 选定线路后按客户、商家和凭据代次隔离的摘要。
+	safetyID   string         // 仅网关生成，原始客户标识不进入出站正文。
 }
 
-// requestPlan 在任何目录探测前检查输出上限、流式开关和非 Responses 的协议结构。
-// Compact 仍由原生路径校验，不接受替代协议或客户设置的输出上限。
+// requestPlan 在任何目录探测前检查全部协议的输出上限、流式开关和开放能力。
+// Compact 单独校验，不接受替代协议或客户设置的输出上限。
 func requestPlan(c *gin.Context, body map[string]json.RawMessage, limit int) (*transferPlan, error) {
 	source := wire.Responses
 	switch c.Request.URL.Path {
@@ -32,7 +34,13 @@ func requestPlan(c *gin.Context, body map[string]json.RawMessage, limit int) (*t
 	default:
 		return nil, fail(404, "接口不存在")
 	}
-	request, err := wire.Parse(source, body, limit)
+	var request *wire.Request
+	var err error
+	if c.Request.URL.Path == "/v1/responses/compact" {
+		request, err = wire.ParseCompact(body, limit)
+	} else {
+		request, err = wire.Parse(source, body, limit)
+	}
 	if err != nil {
 		return nil, fail(400, err.Error())
 	}
@@ -67,22 +75,22 @@ func (p *transferPlan) inboundPath(compact bool) string {
 	return p.source.Path()
 }
 
-// encode 保留原生 Responses、Compact 和续聊语义。其他组合由协议包重新构建，
-// 只在此处带入网关生成的租户命名空间和最终模型别名，禁止客户指定授权或路径。
-func (p *transferPlan) encode(body map[string]json.RawMessage, r upstreamRoute, model, path string) (string, []byte, error) {
-	if p.source == wire.Responses && r.Protocol == wire.Responses {
-		data, err := json.Marshal(body)
-		return path, data, err
-	}
-	if strings.HasSuffix(path, "/compact") || !p.supports(r.Protocol) {
+// encode 只用协议包核验过的结构、已选模型别名和租户摘要重建请求。
+// 原生和转换路径统一检查最终字节数。Compact 保留固定端点，禁止降级为普通请求。
+func (p *transferPlan) encode(r upstreamRoute, model, path string) (string, []byte, error) {
+	compact := strings.HasSuffix(path, "/compact")
+	if !p.supports(r.Protocol) || compact && (p.source != wire.Responses || r.Protocol != wire.Responses || !r.Compact) {
 		return "", nil, routeUnavailable("protocol")
 	}
-	data, err := p.request.Encode(r.Protocol, r.target(model), str(body["prompt_cache_key"]), str(body["safety_identifier"]))
+	data, err := p.request.Encode(r.Protocol, r.target(model), p.cacheKey, p.safetyID)
 	if err != nil {
 		return "", nil, fail(400, err.Error())
 	}
 	if len(data) > 16<<20 {
 		return "", nil, fail(413, "转换后请求超过 16 MiB")
+	}
+	if compact {
+		return path, data, nil
 	}
 	return r.Protocol.Path(), data, nil
 }

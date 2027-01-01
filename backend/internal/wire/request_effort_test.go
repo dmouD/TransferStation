@@ -112,7 +112,7 @@ func TestRequestEffortBoundaries(t *testing.T) {
 		}
 		checkRequestJSON(t, data, raw)
 	}
-	for _, field := range []string{`"summary":"detailed"`, `"summary":"concise"`, `"summary":null`, `"summary":"auto","mode":"pro"`} {
+	for _, field := range []string{`"summary":"detailed"`, `"summary":"concise"`, `"summary":null`} {
 		r := parseRequestFixture(t, Responses, `{"model":"demo","input":"ok","reasoning":{"effort":"high",`+field+"}}")
 		if !r.Compatible(Responses) || r.Compatible(Chat) || r.Compatible(Messages) {
 			t.Errorf("专有摘要或附加参数 %s 错误地允许跨协议", field)

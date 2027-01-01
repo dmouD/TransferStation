@@ -5,43 +5,15 @@ package wire
 import (
 	"crypto/sha256"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
+	"maps"
 )
 
-// ClientTools 限制原生 Responses 的工具和补充工具。命名空间仅能包含一层客户端函数，
-// 不能借分组引入不在价表内的搜索、远程执行或其他需要共享账户权限的工具。
+// ClientTools 为单独提供的原生工具清单执行与完整请求一致的类型、命名空间和唯一性检查。
 func ClientTools(raw json.RawMessage) bool {
-	var list []map[string]json.RawMessage
-	if json.Unmarshal(raw, &list) != nil || list == nil {
-		return false
-	}
-	for _, t := range list {
-		var kind string
-		if json.Unmarshal(t["type"], &kind) != nil || t["additional_tools"] != nil {
-			return false
-		}
-		switch kind {
-		case "function", "custom", "local_shell":
-			if t["tools"] != nil {
-				return false
-			}
-		case "namespace":
-			var inner []map[string]json.RawMessage
-			if json.Unmarshal(t["tools"], &inner) != nil || len(inner) == 0 {
-				return false
-			}
-			for _, f := range inner {
-				// JSON null 不会清空已有字符串，每个成员都从零值开始检查。
-				var member string
-				if json.Unmarshal(f["type"], &member) != nil || member != "function" || f["tools"] != nil || f["additional_tools"] != nil {
-					return false
-				}
-			}
-		default:
-			return false
-		}
-	}
-	return true
+	var list []any
+	return jsonv2.Unmarshal(raw, &list, requestNumbers) == nil && nativeTools{}.register(list, "")
 }
 
 // functionRef 区分同名函数在不同分组中的含义，普通函数的 namespace 为空。
@@ -99,7 +71,8 @@ func (s *requestShape) expandTools(tools []any) ([]any, bool) {
 			return nil, false
 		}
 		for _, item := range members {
-			f := reqMap(item)
+			// 只改写跨协议副本，原生候选仍需原函数名和未拼接的说明。
+			f := maps.Clone(reqMap(item))
 			alias := s.alias(ns, reqString(f["name"]))
 			if f["type"] != "function" || alias == "" {
 				return nil, false

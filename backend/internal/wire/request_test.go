@@ -49,7 +49,7 @@ func checkRequestJSON(t *testing.T, data []byte, expected string) {
 	}
 }
 
-// TestRequestMatrix 用相同的历史检查八条编码路径。两个并行工具逆序回填，末尾
+// TestRequestMatrix 用相同的历史检查九条编码路径。两个并行工具逆序回填，末尾
 // 还有新用户指令；参数和 schema 中的整数均超过 JavaScript 精确表示范围。
 func TestRequestMatrix(t *testing.T) {
 	examples := map[Protocol]string{
@@ -109,9 +109,6 @@ func TestRequestMatrix(t *testing.T) {
 			t.Run(string(source)+"_to_"+string(target), func(t *testing.T) {
 				if !source.Supports(target) || !r.Compatible(target) {
 					t.Fatal("完整的本地工具历史被标为不兼容")
-				}
-				if target == Responses && source == Responses {
-					return // 原生 Responses 由网关执行其特有的授权与历史检查。
 				}
 				data, err := r.Encode(target, "vendor/mapped", "", "")
 				if err != nil {
@@ -242,10 +239,7 @@ func TestRequestConcurrentChoices(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 32 {
 		wg.Go(func() {
-			target, name := Chat, fmt.Sprintf("test-%d", i)
-			if i%2 == 0 {
-				target = Messages
-			}
+			target, name := []Protocol{Chat, Messages, Responses}[i%3], fmt.Sprintf("test-%d", i)
 			data, err := r.Encode(target, name, name, "safe")
 			if !r.Compatible(target) || err != nil {
 				t.Errorf("并发目标 %s 编码失败：%v", target, err)
@@ -255,7 +249,7 @@ func TestRequestConcurrentChoices(t *testing.T) {
 				Model string
 				Cache string `json:"prompt_cache_key"`
 			}
-			if json.Unmarshal(data, &doc) != nil || doc.Model != name || target == Chat && doc.Cache != name || target == Messages && doc.Cache != "" ||
+			if json.Unmarshal(data, &doc) != nil || doc.Model != name || target != Messages && doc.Cache != name || target == Messages && doc.Cache != "" ||
 				bytes.Contains(data, []byte("unexpected")) || bytes.Contains(data, []byte("private")) {
 				t.Errorf("目标 %s、模型 %s 的请求受另一条线路污染", target, name)
 			}

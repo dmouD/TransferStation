@@ -100,6 +100,7 @@ func TestRequestToolRejections(t *testing.T) {
 		{`"tool_call_id":"b"`, `"tool_call_id":"unknown"`},
 		{`"arguments":"{}"`, `"arguments":"{"`},
 		{`"arguments":"{}"`, `"arguments":"[]"`},
+		{`"arguments":"{}"`, `"arguments":"{\"n\":1,\"n\":2}"`},
 		{`"arguments":"{}"`, `"arguments":"\u00a0{}"`},
 		{`"arguments":"{}"`, `"arguments":{}`},
 		{`"name":"one"`, `"name":"bad name"`},
@@ -112,8 +113,8 @@ func TestRequestToolRejections(t *testing.T) {
 	}
 }
 
-// TestRequestNativeOnly 不让旧 Responses 请求因新增协议而提前失效，也不让跨协议
-// 线路接收远端状态、非等价推理配置或需特殊处理的历史。网关另行校验原生 Responses。
+// TestRequestNativeOnly 保留获准的原生能力，不让跨协议线路接收远端状态、
+// 非等价推理配置或需特殊处理的历史。网关另行核对前序响应归属。
 func TestRequestNativeOnly(t *testing.T) {
 	for _, test := range []struct {
 		p    Protocol
@@ -122,10 +123,9 @@ func TestRequestNativeOnly(t *testing.T) {
 		{Responses, `{"model":"alias","previous_response_id":"private"}`},
 		{Responses, `{"model":"alias"}`},
 		{Responses, `{"model":"alias","input":"ok","tools":[{"type":"custom","name":"edit"}]}`},
-		{Responses, `{"model":"alias","input":"ok","include":["output.encrypted_content"]}`},
 		{Responses, `{"model":"alias","input":[{"type":"reasoning","encrypted_content":"private"}],"include":["reasoning.encrypted_content"]}`},
-		{Responses, `{"model":"alias","input":[{"role":"assistant","content":"ok","encrypted_content":"private"}]}`},
-		{Responses, `{"model":"alias","input":[{"type":"item_reference","id":"private"}]}`},
+		{Responses, `{"model":"alias","input":[{"role":"assistant","content":"ok","phase":"commentary"}]}`},
+		{Responses, `{"model":"alias","input":[{"type":"compaction","encrypted_content":"opaque"}]}`},
 		{Responses, `{"model":"alias","input":[{"type":"function_call_output","call_id":"private","output":"x"}]}`},
 		{Responses, `{"model":"alias","input":"ok","reasoning":{"summary":"detailed"}}`},
 		{Messages, `{"model":"alias","max_tokens":16,"messages":[{"role":"user","content":"ok"}],"thinking":{"type":"adaptive"}}`},

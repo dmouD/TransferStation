@@ -4,6 +4,7 @@ package wire
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	"regexp"
 	"strings"
 	"unicode"
@@ -105,6 +106,9 @@ func reqTexts(raw any, p Protocol, assistant bool) ([]string, bool) {
 	for _, item := range items {
 		block := reqMap(item)
 		text, ok := block["text"].(string)
+		if _, set := block["cache_control"]; set && p == Responses {
+			return nil, false
+		}
 		if !ok || !stripRequestCache(block) {
 			return nil, false
 		}
@@ -377,11 +381,17 @@ func (s *requestShape) validToolCall(p Protocol, part requestPart) bool {
 	if p == Messages {
 		return reqMap(part.arguments) != nil
 	}
-	return validToolArguments(reqString(part.arguments))
+	return validHistoryArguments(reqString(part.arguments))
 }
 
-// validToolArguments 只跳过 JSON 允许的四种空白并校验原串，避免预检或终态验收
-// 放行后 RawMessage 编码失败。调用历史和上游新生成的参数应满足相同约束。
+// validHistoryArguments 对客户传入的内嵌参数字符串单独执行对象和唯一键检查。
+// 普通文本无需按 JSON 解释。已解析的 Messages 对象由 decodeFields 检查。
+func validHistoryArguments(raw string) bool {
+	return strings.HasPrefix(strings.TrimLeft(raw, " \t\r\n"), "{") && jsontext.Value(raw).IsValid()
+}
+
+// validToolArguments 核验上游完成的工具参数能否作为对象编码。保持终态计量规则独立于入站校验，
+// 截断及拒答仍由 Reply.finish 直接结算已核实的用量。
 func validToolArguments(raw string) bool {
 	return strings.HasPrefix(strings.TrimLeft(raw, " \t\r\n"), "{") && json.Valid([]byte(raw))
 }
