@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ func (s *Server) routeCatalog(ctx context.Context, r upstreamRoute, preview *pre
 	defer cancel()
 	ids := []string{}
 	next := ""
+	cursors := map[string]bool{}
 	seen := map[string]bool{}
 	var remaining int64 = 2 << 20
 	for page := 0; page < catalogPageLimit; page++ {
@@ -55,15 +57,20 @@ func (s *Server) routeCatalog(ctx context.Context, r upstreamRoute, preview *pre
 			if strings.TrimSpace(x.ID) == "" || x.ID != strings.TrimSpace(x.ID) || strings.Contains(x.ID, r.Key) {
 				return nil, fail(502, "上游目录包含无效模型编号")
 			}
-			ids = append(ids, x.ID)
+			// 分页过程中目录可能更新，同一型号只保留第一次出现的位置。
+			// 下一页仍使用供应商原始页的最后一项，独立检查游标是否循环。
+			if !seen[x.ID] {
+				seen[x.ID] = true
+				ids = append(ids, x.ID)
+			}
 		}
 		if !data.More {
 			return ids, nil
 		}
-		if r.Protocol != wire.Messages || len(data.Data) == 0 || data.Last != data.Data[len(data.Data)-1].ID || !validName.MatchString(data.Last) || seen[data.Last] {
+		if r.Protocol != wire.Messages || len(data.Data) == 0 || data.Last != data.Data[len(data.Data)-1].ID || !validName.MatchString(data.Last) || cursors[data.Last] {
 			return nil, fail(502, "上游目录分页无效")
 		}
-		seen[data.Last] = true
+		cursors[data.Last] = true
 		next = data.Last
 	}
 	return nil, fail(502, "上游目录页数超限")
@@ -75,44 +82,63 @@ func messagesClient(c *gin.Context) bool {
 	return path == "/v1/messages" || path == "/v1/models" && (c.GetHeader("X-Api-Key") != "" || c.GetHeader("Anthropic-Version") != "")
 }
 
-// messagesCatalog 在本地完整授权交集上按稳定 ID 顺序切页，默认每页 20 项。
-// 过期、越权和未知的游标返回同一提示，不能用分页绕开客户密钥的模型限制。
-func messagesCatalog(c *gin.Context, rows []catalogModel) error {
-	bad := fail(400, "请核对目录页大小和模型游标")
-	params := c.Request.URL.Query()
-	if len(params["after_id"])+len(params["before_id"]) > 1 || len(params["limit"]) > 1 {
-		return bad
+// catalogPage 只包含客户端提供的公开型号。空 cursor 表示第一页，绝不传到上游。
+type catalogPage struct {
+	limit  int
+	cursor string
+	before bool
+}
+
+var errCatalogPage = fail(400, "请核对目录页大小和模型游标")
+
+// parseCatalogPage 在探测上游前检查分页语法。使用 ParseQuery 保留非法转义的错误，
+// 避免 URL.Query 忽略有问题的游标后意外返回首页。
+func parseCatalogPage(query string) (catalogPage, error) {
+	page := catalogPage{limit: 20}
+	params, err := url.ParseQuery(query)
+	if err != nil || len(params["after_id"])+len(params["before_id"]) > 1 || len(params["limit"]) > 1 {
+		return catalogPage{}, errCatalogPage
 	}
-	limit := 20
 	if params.Has("limit") {
-		n, err := strconv.Atoi(params.Get("limit"))
+		n, err := strconv.ParseUint(params.Get("limit"), 10, 16)
 		if err != nil || n < 1 || n > 1000 {
-			return bad
+			return catalogPage{}, errCatalogPage
 		}
-		limit = n
+		page.limit = int(n)
 	}
+	page.before = params.Has("before_id")
+	if page.before || params.Has("after_id") {
+		page.cursor = params.Get("after_id")
+		if page.before {
+			page.cursor = params.Get("before_id")
+		}
+		if !validName.MatchString(page.cursor) {
+			return catalogPage{}, errCatalogPage
+		}
+	}
+	return page, nil
+}
+
+// messagesCatalog 在当前客户的完整授权交集上按稳定 ID 顺序切页。
+// 过期、越权和未知的游标返回同一提示，不能根据上游的原始目录判断游标归属。
+func (page catalogPage) messagesCatalog(c *gin.Context, rows []catalogModel) error {
 	lo, hi := 0, len(rows)
-	before := params.Has("before_id")
-	if before || params.Has("after_id") {
-		cursor := params.Get("after_id")
-		if before {
-			cursor = params.Get("before_id")
-		}
-		i := slices.IndexFunc(rows, func(row catalogModel) bool { return row.ID == cursor })
+	if page.cursor != "" {
+		i := slices.IndexFunc(rows, func(row catalogModel) bool { return row.ID == page.cursor })
 		if i < 0 {
-			return bad
+			return errCatalogPage
 		}
-		if before {
+		if page.before {
 			hi = i
 		} else {
 			lo = i + 1
 		}
 	}
-	more := hi-lo > limit
-	if before {
-		lo = max(lo, hi-limit)
+	more := hi-lo > page.limit
+	if page.before {
+		lo = max(lo, hi-page.limit)
 	} else {
-		hi = min(hi, lo+limit)
+		hi = min(hi, lo+page.limit)
 	}
 	data := make([]gin.H, 0, hi-lo)
 	var first, last any

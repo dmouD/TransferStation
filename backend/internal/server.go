@@ -38,6 +38,7 @@ type Server struct {
 	local                                   bool
 	providerKeys                            map[string]string // 启动时校验的商家编号到专用工作空间密钥映射，运行期只读。
 	routes                                  routeConfig       // 直连线路加密和允许源清单，可完全脱离 RouterAPI 部署。
+	catalogs                                catalogReads      // 只合并本实例仍在读取的正式目录，不保留完成结果。
 }
 
 // Open 区分本地开发与生产。明文转发仅允许回环地址，禁止跟随重定向把内部凭据发给其他服务。

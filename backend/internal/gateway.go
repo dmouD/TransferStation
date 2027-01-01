@@ -115,12 +115,15 @@ func (s *Server) upstream(ctx context.Context, path string, b []byte, session st
 		return nil, err
 	}
 	// 分页仅使用上一页最后一个真实 ID。不会采用上游提供的下一页 URL 或入站查询串。
-	if after != "" {
-		if b != nil || r.Protocol != wire.Messages || !validName.MatchString(after) {
-			return nil, fail(502, "上游目录游标无效")
-		}
+	if after != "" && (b != nil || r.Protocol != wire.Messages || !validName.MatchString(after)) {
+		return nil, fail(502, "上游目录游标无效")
+	}
+	if b == nil && r.Protocol == wire.Messages {
 		q := req.URL.Query()
-		q.Set("after_id", after)
+		if after != "" {
+			q.Set("after_id", after)
+		}
+		// 供应商首页也请求最大页长，客户自己的分页参数只用于授权交集。
 		q.Set("limit", "1000")
 		req.URL.RawQuery = q.Encode()
 	}
@@ -319,6 +322,14 @@ func (s *Server) gateway(c *gin.Context) error {
 	}
 	ctx := c.Request.Context()
 	if c.Request.Method == "GET" {
+		messages := messagesClient(c)
+		var page catalogPage
+		if messages {
+			page, err = parseCatalogPage(c.Request.URL.RawQuery)
+			if err != nil {
+				return err
+			}
+		}
 		rows, partial, err := s.authorizedModels(ctx, k)
 		if err != nil {
 			return err
@@ -334,8 +345,8 @@ func (s *Server) gateway(c *gin.Context) error {
 		if partial {
 			c.Header("X-Station-Catalog", "partial")
 		}
-		if messagesClient(c) {
-			return messagesCatalog(c, rows)
+		if messages {
+			return page.messagesCatalog(c, rows)
 		}
 		c.JSON(200, gin.H{"object": "list", "data": rows})
 		return nil

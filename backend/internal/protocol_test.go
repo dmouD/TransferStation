@@ -285,6 +285,109 @@ func TestProtocolUsageBounds(t *testing.T) {
 	d.check(`(SELECT held=0 AND balance=9000000 FROM wallets WHERE uid=802)`)
 }
 
+// TestProtocolFrameAccounting 将异常终态和分段累计用量走完预扣、交付、结算路径。
+// 模拟上游每次只接收一笔推理。只有真实的累计计数补齐、终态一致时允许扣款。
+func TestProtocolFrameAccounting(t *testing.T) {
+	const interrupted = `data: {"type":"response.cancelled"}` + "\n\n"
+	const nullStatus = `{"id":"r","status":null,"output":[],"usage":{"input_tokens":100,"output_tokens":10}}`
+	// 首帧只给缓存、初始输出和阶段总数，末次增量补充未缓存输入与最终累计输出。
+	msg := strings.Replace(upstreamAnswer(wire.Messages, true), `"input_tokens":20,`, `"total_tokens":101,`, 1)
+	msg = strings.Replace(msg, `"output_tokens":10`, `"input_tokens":20,"output_tokens":10`, 1)
+	cases := []struct {
+		up               wire.Protocol
+		stream           bool
+		raw              string
+		httpStatus       int
+		complete, settle bool
+	}{
+		{wire.Responses, false, nullStatus, 502, false, false},
+		{wire.Responses, true, interrupted + upstreamAnswer(wire.Responses, true), 200, false, false},
+		{wire.Messages, true, msg, 200, true, true},
+		{wire.Messages, true, strings.Replace(msg, `"total_tokens":101`, `"total_tokens":102`, 1), 200, true, false},
+	}
+	var posts atomic.Int32
+	d := newDispatchFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			io.WriteString(w, `{"data":[{"id":"vendor/v1"}]}`)
+			return
+		}
+		i := int(posts.Add(1)) - 1
+		if i >= len(cases) || r.URL.Path != cases[i].up.Path() {
+			t.Errorf("第 %d 次推理发生重放或线路协议不符", i+1)
+			w.WriteHeader(502)
+			return
+		}
+		if cases[i].stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+		}
+		io.WriteString(w, cases[i].raw)
+	})
+	key := d.key(false, "")
+	revision := 0
+	for i, tc := range cases {
+		if i == 0 || tc.up != cases[i-1].up {
+			d.configureWire("main", "station", tc.up, revision)
+			revision++
+		}
+		w := d.must(wire.Chat.Path(), key, exampleCall(wire.Chat, tc.stream), tc.httpStatus)
+		id := w.Header().Get("X-Request-Id")
+		if int(posts.Load()) != i+1 || strings.Contains(w.Body.String(), "[DONE]") != tc.complete ||
+			tc.stream && strings.Contains(w.Body.String(), "incomplete_stream") == tc.complete {
+			t.Fatalf("第 %d 次推理的终态或请求次数不符，已发送 %d 次", i+1, posts.Load())
+		}
+		if tc.settle {
+			d.check(`(SELECT state='settled' AND fee=60 AND input=100 AND cached=80 AND output=10 AND route_ok FROM requests WHERE id=$1)`, id)
+		} else {
+			d.check(`(SELECT state='review' AND fee=0 AND NOT route_ok FROM requests WHERE id=$1) AND
+				(SELECT held=2034 FROM wallets WHERE uid=802)`, id)
+			d.must("/api/admin/resolve", "route-op", fmt.Sprintf(`{"reference":%q,"release":true}`, id), 200)
+		}
+	}
+	// 仅剩 Messages 线路，末尾助手续写不等价于一次全新生成，不能预扣或试发。
+	d.must(wire.Chat.Path(), key, `{"model":"demo","messages":[{"role":"user","content":"x"},{"role":"assistant","content":"partial"}]}`, 400)
+	d.check(`(SELECT count(*)=4 FROM requests) AND NOT EXISTS(SELECT 1 FROM response_bindings) AND
+		(SELECT held=0 AND balance=9000000-60 FROM wallets WHERE uid=802)`)
+	if int(posts.Load()) != len(cases) {
+		t.Fatalf("不兼容历史仍被发送，累计 %d 次", posts.Load())
+	}
+}
+
+// TestNativeStreamBudgetAccounting 上游先发出 64 MiB 的完整注释帧，随后才给出用量。
+// 建流后 HTTP 仍是 200，网关必须终止交付、保留冻结供核对，不能绑定响应或重发付费请求。
+func TestNativeStreamBudgetAccounting(t *testing.T) {
+	var posts atomic.Int32
+	d := newDispatchFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			io.WriteString(w, `{"data":[{"id":"vendor/v1"}]}`)
+			return
+		}
+		posts.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		block := ":" + strings.Repeat("p", (64<<10)-3) + "\n\n"
+		for range 1024 {
+			if _, err := io.WriteString(w, block); err != nil {
+				return
+			}
+		}
+		io.WriteString(w, "data: "+nativeDone+"\n\n")
+	})
+	d.configureWire("main", "station", wire.Responses, 0)
+	key := d.key(false, "")
+	w := d.must(wire.Responses.Path(), key, exampleCall(wire.Responses, true), 200)
+	id := w.Header().Get("X-Request-Id")
+	out := w.Body.String()
+	if posts.Load() != 1 || !strings.Contains(out, "incomplete_stream") || strings.Contains(out, "response.completed") {
+		t.Fatalf("超限流未按断流终止，推理次数=%d，交付字节数=%d", posts.Load(), len(out))
+	}
+	d.check(`(SELECT state='review' AND fee=0 AND input IS NULL AND output IS NULL AND NOT route_ok FROM requests WHERE id=$1)
+ AND NOT EXISTS(SELECT FROM response_bindings) AND NOT EXISTS(SELECT FROM wallet_transactions WHERE kind='settled')
+ AND (SELECT held=2034 AND balance=9000000 FROM wallets WHERE uid=802)`, id)
+	d.must("/api/admin/resolve", "route-op", fmt.Sprintf(`{"reference":%q,"release":true}`, id), 200)
+	d.check(`(SELECT state='released' FROM requests WHERE id=$1)
+ AND (SELECT held=0 AND balance=9000000 FROM wallets WHERE uid=802)
+ AND (SELECT count(*)=1 FROM wallet_transactions WHERE kind='released' AND reference=$1)`, id)
+}
+
 // TestProtocolDispatch 确认同优先级原生优先。主备顺序可由运营调整，但只有真正兼容
 // 这次消息及参数的线路才能入选，不能先扣款再发现目标协议不支持。
 func TestProtocolDispatch(t *testing.T) {

@@ -94,7 +94,8 @@ func (s *requestShape) chatMessages() []requestObject {
 }
 
 // claudeMessages 保持开头的系统指令为独立文本块。后续系统说明保留原位置，不能前移
-// 到整段历史之前。相邻的工具结果按原顺序放在同一轮 user 开头，满足并行调用回填要求。
+// 到整段历史之前。相邻 user 或 assistant 按原序合为同一轮，保留每个文本块和工具编号，
+// 并行工具结果仍位于对应 user 的开头。原生 Messages 不经此转换。
 func (s *requestShape) claudeMessages(dst requestObject) {
 	var system []requestObject
 	items := make([]requestObject, 0, len(s.history))
@@ -120,7 +121,7 @@ func (s *requestShape) claudeMessages(dst requestObject) {
 			system = append(system, content...)
 			continue
 		}
-		if n := len(items); n > 0 && role == "user" && items[n-1]["role"] == role {
+		if n := len(items); n > 0 && (role == "user" || role == "assistant") && items[n-1]["role"] == role {
 			last := items[n-1]
 			last["content"] = append(last["content"].([]requestObject), content...)
 		} else {

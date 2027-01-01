@@ -150,6 +150,35 @@ func TestRequestNativeOnly(t *testing.T) {
 	}
 }
 
+// TestMessagesHistoryOrder 保留对话中系统说明的位置，连续同角色消息按块合并。
+// 仅系统指令、末尾助手续写没有等价的跨协议表示，必须在选路时跳过 Messages。
+func TestMessagesHistoryOrder(t *testing.T) {
+	const turns = `[{"role":"developer","content":"first"},
+		{"role":"user","content":"a"},{"role":"user","content":"b"},
+		{"role":"assistant","content":"c"},{"role":"assistant","content":"d"},
+		{"role":"system","content":"rule"},{"role":"user","content":"e"},
+		{"role":"developer","content":"later"},{"role":"user","content":"f"}]`
+	const want = `{"model":"target","stream":false,"max_tokens":4096,"system":[{"type":"text","text":"first"}],
+		"messages":[{"role":"user","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]},
+		{"role":"assistant","content":[{"type":"text","text":"c"},{"type":"text","text":"d"}]},
+		{"role":"system","content":[{"type":"text","text":"rule"}]},{"role":"user","content":[{"type":"text","text":"e"}]},
+		{"role":"system","content":[{"type":"text","text":"later"}]},{"role":"user","content":[{"type":"text","text":"f"}]}]}`
+	for p, prefix := range map[Protocol]string{Chat: `{"model":"x","messages":`, Responses: `{"model":"x","input":`} {
+		r := parseRequestFixture(t, p, prefix+turns+"}")
+		data, err := r.Encode(Messages, "target", "", "")
+		if err != nil || !r.Compatible(Messages) {
+			t.Fatalf("%s 对话中的系统说明或相邻同角色被拒绝，错误 %v", p, err)
+		}
+		checkRequestJSON(t, data, want)
+		for _, history := range []string{`[{"role":"system","content":"only"}]`, `[{"role":"user","content":"x"},{"role":"assistant","content":"partial"}]`} {
+			r := parseRequestFixture(t, p, prefix+history+"}")
+			if _, err := r.Encode(Messages, "target", "", ""); err == nil || r.Compatible(Messages) || !r.Compatible(p) {
+				t.Errorf("%s 不等价的历史未在选路时排除 Messages，历史 %s", p, history)
+			}
+		}
+	}
+}
+
 // TestRequestGenerationOptions 验证 OpenAI 两协议的结构化输出和推理参数，兼顾 Claude
 // 关闭思考、停止序列和工具并行选项。没有语义等价物时必须拒绝候选，而非丢掉字段。
 func TestRequestGenerationOptions(t *testing.T) {

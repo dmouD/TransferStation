@@ -13,13 +13,22 @@ type Emit func(event string, data []byte) error
 
 // Event 消费一个完整的原始事件。单场流的累计数据上限与普通响应一致，限制无终态的累积内存。
 // 解析与计量总在原生转发或合成对客终态之前，避免最后一次写入失败时丢失真实计费依据。
-func (r *Reply) Event(data []byte, out Emit) error {
-	if r.Done || out == nil || len(data) > 64<<20-r.size {
+func (r *Reply) Event(data []byte, out Emit) (err error) {
+	if r.Done || r.closed {
+		return errReply
+	}
+	// 任意失败都终止本次解析，不能靠追加帧补出成功。已确认的真实用量另行保留，
+	// 例如失败快照或向已断开的客户写最后一个事件时返回错误。
+	defer func() {
+		if err != nil {
+			r.closed = true
+		}
+	}()
+	if out == nil || len(data) > 64<<20-r.size {
 		return errReply
 	}
 	r.size += len(data)
 	name := ""
-	var err error
 	switch r.up {
 	case Chat:
 		err = r.chatEvent(data, out)
@@ -99,6 +108,46 @@ type messageEvent struct {
 	Usage *counts
 }
 
+// mergeMessageUsage 逐次检查累计值。输入与缓存可在后续帧首次给出，显式 0 不等同于
+// 缺省。总量只与本帧输出配对核对含缓存的输入，待最终分量齐备后再比对，绝不推算费用。
+// 若任何一次出现矛盾或额外费用，后续帧不能把待核状态覆盖成可结算。
+func (r *Reply) mergeMessageUsage(u *counts) {
+	if u == nil || r.invalidUsage {
+		return
+	}
+	merge := func(dst **int64, value *int64) {
+		if value == nil {
+			return
+		}
+		if *value < 0 || *dst != nil && **dst != *value {
+			r.invalidUsage = true
+			return
+		}
+		*dst = value
+	}
+	if u.unpriced() {
+		r.invalidUsage = true
+	}
+	merge(&r.usage.Input, u.Input)
+	merge(&r.usage.Read, u.Read)
+	if u.Output != nil {
+		if *u.Output < 0 || r.usage.Output != nil && *u.Output < *r.usage.Output {
+			r.invalidUsage = true
+			return
+		}
+		r.usage.Output = u.Output
+	}
+	if u.Total != nil {
+		// 先排除负值和不完整的配对，校验后相减不会溢出。
+		if u.Output == nil || *u.Total < *u.Output {
+			r.invalidUsage = true
+			return
+		}
+		input := *u.Total - *u.Output
+		merge(&r.reportedInput, &input)
+	}
+}
+
 // messageEvent 按 Messages 的块序号校验开始、增量和结束。message_start 捕获输入，
 // message_delta.output_tokens 已是累计总数，只取最后一次，message_stop 才确认不会继续追加。
 func (r *Reply) messageEvent(data []byte, out Emit) (string, error) {
@@ -122,24 +171,16 @@ func (r *Reply) messageEvent(data []byte, out Emit) (string, error) {
 			return "", errReply
 		}
 		r.upstreamID = m.ID
-		if m.Usage != nil {
-			r.usage = *m.Usage
-		}
-		// 首帧输出量和总量只是累计快照，不能代替终态，也不能和后来的输出相加。
-		// 仍保留初始输出以检测计数倒退。仅在有最终累计输出的 message_delta 后才允许结算。
-		r.usage.Total = nil
-		if r.usage.Output != nil && *r.usage.Output < 0 {
-			r.invalidUsage = true
-		}
+		r.mergeMessageUsage(m.Usage)
 	case "content_block_start":
 		if r.block != -1 || f.Index == nil || *f.Index != r.lastBlock+1 {
 			return "", errReply
 		}
-		r.block = *f.Index
-		r.blockType = f.Block.Type
-		if err := r.messageBlock(r.block, f.Block, true, out); err != nil {
+		if err := r.messageBlock(*f.Index, f.Block, true, out); err != nil {
 			return "", err
 		}
+		r.block = *f.Index
+		r.blockType = f.Block.Type
 	case "content_block_delta":
 		if f.Index == nil || r.block < 0 || *f.Index != r.block {
 			return "", errReply
@@ -174,22 +215,7 @@ func (r *Reply) messageEvent(data []byte, out Emit) (string, error) {
 				return "", errReply
 			}
 		}
-		if u := f.Usage; u != nil {
-			if u.Output != nil {
-				// 累计值回退、非零写缓存或输入统计自相矛盾时，禁止自动计费。
-				if *u.Output < 0 || r.usage.Output != nil && *u.Output < *r.usage.Output {
-					r.invalidUsage = true
-				}
-				r.usage.Output, r.usage.Total = u.Output, u.Total
-			}
-			if u.unpriced() || u.Input != nil && r.usage.Input != nil && *u.Input != *r.usage.Input ||
-				u.Read != nil && r.usage.Read != nil && *u.Read != *r.usage.Read {
-				r.invalidUsage = true
-			}
-			if r.usage.Read == nil {
-				r.usage.Read = u.Read
-			}
-		}
+		r.mergeMessageUsage(f.Usage)
 		if r.stop != "" && (f.Usage == nil || f.Usage.Output == nil) {
 			r.invalidUsage = true
 		}
@@ -222,14 +248,21 @@ func (r *Reply) responseEvent(data []byte, out Emit) error {
 	if json.Unmarshal(data, &f) != nil || f.Type == "" || hasValue(f.Error) {
 		return errReply
 	}
-	switch f.Type {
-	case "response.created", "response.in_progress":
-		if f.Response.ID != "" {
-			if r.upstreamID != "" && r.upstreamID != f.Response.ID {
-				return errReply
-			}
-			r.upstreamID = f.Response.ID
+	terminal, valid := f.Response.CheckEvent(f.Type, &r.upstreamID)
+	if !valid {
+		return errReply
+	}
+	if terminal {
+		n := r.text.Len()
+		if err := r.responseSnapshot(f.Response, strings.TrimPrefix(f.Type, "response.")); err != nil {
+			return err
 		}
+		if err := r.finish(); err != nil {
+			return err
+		}
+		return r.emitText(r.text.String()[n:], out)
+	}
+	switch f.Type {
 	case "response.output_text.delta", "response.refusal.delta":
 		var text string
 		if json.Unmarshal(f.Delta, &text) != nil {
@@ -269,21 +302,6 @@ func (r *Reply) responseEvent(data []byte, out Emit) error {
 				return errReply
 			}
 			call.args.WriteString(args)
-		}
-	case "response.completed", "response.incomplete", "response.failed":
-		n := r.text.Len()
-		if err := r.responseSnapshot(f.Response, strings.TrimPrefix(f.Type, "response.")); err != nil {
-			return err
-		}
-		if err := r.finish(); err != nil {
-			return err
-		}
-		return r.emitText(r.text.String()[n:], out)
-	case "error":
-		return errReply
-	default:
-		if !strings.HasPrefix(f.Type, "response.") {
-			return errReply
 		}
 	}
 	return nil

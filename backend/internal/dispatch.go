@@ -182,22 +182,19 @@ func weightedOrder(list []upstreamRoute, seed string) []upstreamRoute {
 // probeCandidate 对每个候选单独限制目录等待。主动取消或总预算耗尽不计为上游故障。
 // 只有正式目录和推理前的独立线路核对影响冷却。预览失败不累计，成功也不清除真实故障。
 func (s *Server) probeCandidate(ctx context.Context, r upstreamRoute, short bool, preview *previewBudget) ([]string, error) {
-	probeCtx := ctx
-	if short || r.ID != "" {
-		var cancel context.CancelFunc
+	window := 6 * time.Second
+	if short {
+		window = 1500 * time.Millisecond
+	} else if r.ID != "" {
 		// 单条直连也留出一秒记录超时，不能让挂起的最后一条线路永远逃过健康采样。
-		window := 5 * time.Second
-		if short {
-			window = 1500 * time.Millisecond
-		}
-		probeCtx, cancel = context.WithTimeout(ctx, window)
+		window = 5 * time.Second
+	}
+	if preview != nil {
+		probeCtx, cancel := context.WithTimeout(ctx, window)
 		defer cancel()
+		return s.routeCatalog(probeCtx, r, preview)
 	}
-	ids, err := s.routeCatalog(probeCtx, r, preview)
-	if preview == nil && ctx.Err() == nil {
-		s.healthSignal(r, true, err == nil)
-	}
-	return ids, err
+	return s.liveCatalog(ctx, r, window)
 }
 
 // chooseRoute 只在同一报价内更换未发出推理的候选。明确缺少型号、暂不可用、目录异常三类原因

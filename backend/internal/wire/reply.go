@@ -131,8 +131,10 @@ type Reply struct {
 	stop              string
 	upstreamID        string
 	usage             counts
+	reportedInput     *int64 // Messages 同一快照的总量减输出，仅校验含缓存的输入，不能替代真实分量。
 	invalidUsage      bool
 	gotUsage          bool
+	closed            bool // 已消费普通快照或流解码、写入失败，调用方不可再追加事件。
 	started, textOpen bool
 	sequence, block   int
 	blockType         string
@@ -161,21 +163,11 @@ func (r *Reply) call(index int, id, name string) (*toolCall, error) {
 			return nil, errReply
 		}
 		v = &toolCall{}
-		r.calls[index] = v
 	}
 	if id != "" {
 		if v.id != "" && v.id != id || r.priorIDs[id] || !validCallID(id) ||
-			r.client == Messages && !requestMessageID.MatchString(id) {
+			r.client == Messages && !requestMessageID.MatchString(id) || v.id == "" && r.callIDs[id] {
 			return nil, errReply
-		}
-		if v.id == "" {
-			if r.callIDs[id] {
-				return nil, errReply
-			}
-			if r.callIDs == nil {
-				r.callIDs = make(map[string]bool)
-			}
-			r.callIDs[id], v.id = true, id
 		}
 	}
 	if name != "" {
@@ -184,6 +176,14 @@ func (r *Reply) call(index int, id, name string) (*toolCall, error) {
 		}
 		v.name = name
 	}
+	// 编号与函数权限必须全部通过，才可把该片段并入当前调用并占用编号。
+	if id != "" && v.id == "" {
+		if r.callIDs == nil {
+			r.callIDs = make(map[string]bool)
+		}
+		r.callIDs[id], v.id = true, id
+	}
+	r.calls[index] = v
 	return v, nil
 }
 
@@ -241,6 +241,9 @@ func (r *Reply) finish() error {
 	}
 	if !r.invalidUsage {
 		r.Usage = r.usage.tokens(r.up)
+		if r.Usage != nil && r.reportedInput != nil && r.Usage.Input != *r.reportedInput {
+			r.Usage = nil
+		}
 	}
 	r.Done = true
 	return nil

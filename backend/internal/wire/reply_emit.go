@@ -72,9 +72,10 @@ func (w *eventWriter) start(text bool) {
 	}
 }
 
-// addText 对流式请求在每个增量到达时同步写出。普通 JSON 只聚合，原生流的原文由 Event 转发。
+// addText 对流式请求在每个增量到达时同步写出。普通 JSON 只聚合，原生 Chat 和
+// Messages 流由 Event 直接转发，无需额外留存整条正文。Responses 仍要核对最终快照。
 func (r *Reply) addText(delta string, out Emit) error {
-	if delta == "" {
+	if delta == "" || out != nil && r.client == r.up && (r.up == Chat || r.up == Messages) {
 		return nil
 	}
 	r.text.WriteString(delta)
