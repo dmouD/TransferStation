@@ -2,7 +2,7 @@
 
 TransferStation 是面向 Codex、Claude Code、OpenCode 和兼容 SDK 的商业 API 网关。Go 服务负责客户、密钥、预付余额、兑换码、上游调度、计量与风控。React 控制台提供自助服务和运营管理。
 
-**第五阶段开放商家入驻和自助报价。** 客户在「商家中心」申请，运营审核并绑定授权池。商家只维护自家模型的零售价，线路、密钥和采购条件由运营管理。首发审核，纯降价立即生效，有涨价就等 3 小时。任一单价涨幅超过 25% 时，先审核，通过后再计时。客户可单独开启站内低价提醒和邮件摘要，两项默认关闭。
+**第五阶段开放商家入驻和自助报价。** 客户在「商家中心」申请，运营审核并绑定授权池。商家只维护自家模型的零售价，线路、密钥和采购条件由运营管理。首发审核，纯降价立即生效，有涨价就等 3 小时。任一单价较上一版上涨超过 25% 时，先审核，通过后再计时。客户可单独开启站内低价提醒和邮件摘要，两项默认关闭。全平台维护时保留审核与排期，恢复后按原时间复核。代运营报价首次可售时才比较，收件箱由后台分批写入。
 
 [商家入驻与报价操作指南](docs/商家入驻与报价.md) · [商家中心](docs/商家中心预览.png) · [报价审核](docs/报价审核预览.png) · [低价提醒](docs/低价提醒预览.png)
 
@@ -13,7 +13,7 @@ TransferStation 是面向 Codex、Claude Code、OpenCode 和兼容 SDK 的商业
 客户在「商家市场」订阅商家，用「API 密钥 → 模型权限」选择价格优先、指定顺序或质量优先，按模型限定商家和单价，设置每次预留上限。目录预检可以切换同一商家的备线，跨商家跳过故障需明确开启。网关只发起一次推理，按冻结时的报价版本和实际用量结算。
 
 - [第五阶段对照和待办](docs/功能对照.md) · [架构、选路与源码](docs/仓库架构.md) · [计费与接口](docs/计费与接口.md)
-- [独立部署与接管](docs/运维手册.md) · [升级至 011、后续更新与恢复](docs/更新指南.md)
+- [独立部署与接管](docs/运维手册.md) · [升级至 012、后续更新与恢复](docs/更新指南.md)
 - [上游调度预览](docs/上游调度预览.png) · [客户路由策略预览](docs/路由策略预览.png)
 
 ```mermaid
@@ -65,7 +65,7 @@ tests/integration.sh demo
 
 ## 正式配置
 
-数据库按顺序升级至 011，前后端与后台任务一起切换。新请求单列截断，按可信用量计费。成本对账把退款计入原请求日，钱包保留实际退款时间。升级前按[运维手册](docs/运维手册.md#首次核验与轮换)配置备份专用 `GNUPGHOME` 并核对、授权两个接收者，样例见 [backup.env.example](deploy/backup.env.example)。
+数据库按顺序升级至 012，前后端与后台任务一起切换，不混跑旧版发布者。012 为报价增加首售记录、收件资格代次和投递进度，低余额提醒独立领取。新请求单列截断，按可信用量计费。成本对账把退款计入原请求日，钱包保留实际退款时间。升级前按[运维手册](docs/运维手册.md#首次核验与轮换)配置备份专用 `GNUPGHOME` 并核对、授权两个接收者，样例见 [backup.env.example](deploy/backup.env.example)。
 
 旧商家继续由运营管理，原账号没有新增权限。独立模式需要在所有 API 实例设置单独生成的 `UPSTREAM_MASTER_KEY`（64 位十六进制）和 `UPSTREAM_ALLOWED_ORIGINS`（HTTPS 源的 JSON 数组）。先在后台建立 `station` 标准池，再配置商家池。上游密钥在服务端加密保存，主密钥与数据库备份分开保管。仅用兼容模式可保留原 `ROUTER_URL`、`ROUTER_KEY` 和可选的 `ROUTER_PROVIDER_KEYS`。不要把真实凭据写入仓库。
 
@@ -94,12 +94,14 @@ tests/integration.sh browser
 tests/integration.sh soak
 TS_ROUTE_SOAK=1 tests/integration.sh soak
 bash tests/backup.sh
+bash tests/scripts.sh
+python3 -I -B tests/proxy.py
 deploy/build.sh
 tests/deployment.sh
 ```
 
 - 普通 Go 测试只执行不依赖服务的用例。集成脚本自动创建隔离容器，go 模式开启竞态检查，browser 模式使用 Google Chrome 验证生产构建，使用真实客户与运营会话跑入驻、降价提醒、涨价审核和撤回。soak 模式使用十路并发持续 30 分钟，设置 `TS_ROUTE_SOAK=1` 可验证双商家四条独立线路的 3∶1 加权分流和逐笔核账。可用 `TS_SOAK=10s` 做短测。
-- `bash tests/backup.sh` 使用真实 GnuPG 和本地导出、传输替身检查公钥授权及恢复隔离。部署演练额外需要 Docker Compose、Nginx 和 rsync，使用本机临时接收者、独立项目和高端口，两种模式分别解密、还原到 PostgreSQL 新库并核账，兼容模式还验证模拟 RouterAPI SQLite。
+- `bash tests/backup.sh` 使用真实 GnuPG 和本地导出、传输替身检查公钥授权及恢复隔离。部署演练额外需要 Docker Compose、Nginx 和 rsync，使用本机临时接收者、独立项目和高端口，两种模式分别解密、还原到 PostgreSQL 新库并核账，兼容模式还验证模拟 RouterAPI SQLite。另核对 Redis 运行身份、重启后的认证和恢复库中的模拟加密线路。脚本测试使用本地替身，代理测试使用真实 Nginx 与临时证书。
 - 开发服务器可在 frontend 内运行 `npm run dev`，默认回环端口 5321，代理至本机 8210。自行运行 Go 服务时需要独立的 DATABASE_URL、REDIS_URL 和后文配置。不要把本地邮件模式发布到外网。
 
 ## 运维资料
