@@ -32,7 +32,10 @@ func TestMessagesCatalogCursor(t *testing.T) {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Request = httptest.NewRequest("GET", "/v1/models?"+tc.query, nil)
-		err := messagesCatalog(c, rows)
+		page, err := parseCatalogPage(c.Request.URL.RawQuery)
+		if err == nil {
+			err = page.messagesCatalog(c, rows)
+		}
 		if (err != nil) != tc.bad {
 			t.Fatalf("游标 %s 校验异常 %v", tc.query, err)
 		}
@@ -69,12 +72,15 @@ func TestMessagesUpstreamPages(t *testing.T) {
 		if r.Method != "GET" || r.URL.Path != "/v1/models" || r.Header.Get("X-Api-Key") != "test-fixture-main" || r.Header.Get("Authorization") != "" {
 			t.Error("模型目录请求路径或协议头错误")
 		}
-		if r.URL.RawQuery != "" {
-			if r.URL.Query().Get("after_id") != "hidden/id" || r.URL.Query().Get("limit") != "1000" {
+		if r.URL.Query().Get("limit") != "1000" {
+			t.Error("Messages 首页和后续页都应请求最大页长")
+		}
+		if r.URL.Query().Has("after_id") {
+			if r.URL.Query().Get("after_id") != "hidden/id" {
 				t.Error("上游收到了非预期游标")
 			}
 			if !loop.Load() {
-				io.WriteString(w, `{"data":[{"id":"vendor/v1"}],"last_id":"vendor/v1","has_more":false}`)
+				io.WriteString(w, `{"data":[{"id":"hidden/id"},{"id":"vendor/v1"}],"last_id":"vendor/v1","has_more":false}`)
 				return
 			}
 		}
@@ -82,20 +88,29 @@ func TestMessagesUpstreamPages(t *testing.T) {
 	})
 	d.configureWire("main", "station", wire.Messages, 0)
 	key := d.key(false, "")
-	read := func() *httptest.ResponseRecorder {
-		req := httptest.NewRequest("GET", "/v1/models?limit=1", nil)
+	read := func(query string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/v1/models?"+query, nil)
 		req.Header.Set("X-Api-Key", key)
 		w := httptest.NewRecorder()
 		d.h.ServeHTTP(w, req)
 		return w
 	}
-	w := read()
+	// 语法错误在查上游前拒绝。格式合法的游标仍须按该用户的最终授权交集验证。
+	for _, query := range []string{"limit=1001", "limit=1&limit=2", "limit=x", "before_id=", "after_id=demo&before_id=demo", "after_id=a%20b", "after_id=%zz"} {
+		if w := read(query); w.Code != 400 || !strings.Contains(w.Body.String(), `"type":"error"`) || gets.Load() != 0 {
+			t.Fatalf("无效分页 %q 应在目录核对前返回 400，HTTP=%d，已查询 %d 页", query, w.Code, gets.Load())
+		}
+	}
+	w := read("limit=1")
 	if w.Code != 200 || gets.Load() != 2 || !strings.Contains(w.Body.String(), `"display_name":"demo"`) || strings.Contains(w.Body.String(), "hidden") || strings.Contains(w.Body.String(), "vendor") {
 		t.Errorf("未返回公开型号或暴露内部目录，状态 %d，请求次数 %d", w.Code, gets.Load())
 	}
+	if w := read("after_id=hidden%2Fid"); w.Code != 400 || gets.Load() != 4 {
+		t.Fatalf("不能使用供应商内部型号翻页，HTTP=%d，已查询 %d 页", w.Code, gets.Load())
+	}
 	loop.Store(true)
-	w = read()
-	if w.Code < 500 || gets.Load() != 4 || !strings.Contains(w.Body.String(), `"type":"error"`) {
+	w = read("limit=1")
+	if w.Code < 500 || gets.Load() != 6 || !strings.Contains(w.Body.String(), `"type":"error"`) {
 		t.Errorf("重复游标未失败退出，状态 %d，累计请求 %d", w.Code, gets.Load())
 	}
 	d.check("(SELECT count(*)=0 FROM requests)")

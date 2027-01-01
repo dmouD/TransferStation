@@ -85,8 +85,24 @@ func (f *alertFixture) request(session, body string, status int) alertBody {
 	return result
 }
 
-// newPrice 以已锁定的型号调用运营与商家实际共用的发布入口，故障时整笔事务回滚。
+// newPrice 在价格事务结束后显式运行后台投递，供收件箱和邮件用例校验最终状态。
 func (f *alertFixture) newPrice(provider string, input, output int, active bool, rollback bool) int {
+	f.testing.Helper()
+	version := f.publishOnly(provider, input, output, active, rollback)
+	drainAlerts(f.testing, f.Server)
+	return version
+}
+
+// drainAlerts 这些用例的账号数小于单轮投递限额，不需要靠睡眠等待后台调度。
+func drainAlerts(t *testing.T, s *Server) {
+	t.Helper()
+	if err := s.fanoutPriceAlerts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// publishOnly 以已锁定的型号调用运营与商家共用的发布入口，不执行后台任务，故障时整笔事务回滚。
+func (f *alertFixture) publishOnly(provider string, input, output int, active bool, rollback bool) int {
 	f.testing.Helper()
 	ctx := context.Background()
 	var version int
@@ -134,7 +150,7 @@ func TestPriceAlertAccess(t *testing.T) {
 	f.request("ada", subscribe, 409)
 	// 已生效的价格再次进入记录函数，不得为刚开启的用户补发。
 	ctx := context.Background()
-	if err := pgx.BeginFunc(ctx, f.db, func(tx pgx.Tx) error { return f.recordPriceAlert(ctx, tx, first) }); err != nil {
+	if err := pgx.BeginFunc(ctx, f.db, func(tx pgx.Tx) error { return f.activateOffers(ctx, tx, "north", "lab/demo", first) }); err != nil {
 		t.Fatal(err)
 	}
 	f.newPrice("south", 2000000, 1000000, true, true)

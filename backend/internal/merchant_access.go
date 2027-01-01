@@ -8,7 +8,6 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -65,16 +64,19 @@ func (s *Server) customerMerchantAccess(c *gin.Context) error {
 // 授权池可来自旧环境或已登记的独立商家线路。前端所见的归属仅用于选择，审批时必须重新校验。
 func (s *Server) adminMerchantAccess(c *gin.Context) error {
 	status := c.DefaultQuery("status", "pending")
-	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
-	if err != nil || page < 1 || page > 1000000 || !slices.Contains([]string{"pending", "approved", "rejected", "withdrawn", "revoked"}, status) {
+	const limit = 20
+	offset, err := tableOffset(c, limit)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains([]string{"pending", "approved", "rejected", "withdrawn", "revoked"}, status) {
 		return fail(400, "请检查申请状态和页码")
 	}
-	const limit = 20
 	rows, err := s.rows(c, `SELECT a.id,a.uid,u.email,a.name,a.description,a.status,a.provider,a.reason,a.authorized,
  a.created,a.withdrawn,a.reviewed,a.reviewed_by,a.revoked,a.revoked_by,
  a.uid=$2 AS self,u.banned OR u.admin AS ineligible
  FROM merchant_applications a JOIN users u ON u.id=a.uid
- WHERE a.status=$1 ORDER BY a.id DESC LIMIT $3 OFFSET $4`, status, c.GetInt("uid"), limit+1, (page-1)*limit)
+ WHERE a.status=$1 ORDER BY a.id DESC LIMIT $3 OFFSET $4`, status, c.GetInt("uid"), limit+1, offset)
 	if err != nil {
 		return err
 	}
@@ -123,6 +125,9 @@ func (s *Server) applyMerchantAccess(c *gin.Context) error {
 	if !merchantText(b.Name, 48, false) || !merchantText(b.Description, 300, true) || !b.Authorized {
 		return fail(400, "请填写商家名称、业务说明并确认商业授权")
 	}
+	if err := s.controlLimit(c, "merchant-apply", 6); err != nil {
+		return err
+	}
 	uid, ctx := c.GetInt("uid"), c.Request.Context()
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		var id int
@@ -152,6 +157,9 @@ func (s *Server) withdrawMerchantAccess(c *gin.Context) error {
 	}
 	if b.ID <= 0 || b.ID > math.MaxInt32 {
 		return fail(400, "请指定申请编号")
+	}
+	if err := s.controlLimit(c, "merchant-withdraw", 12); err != nil {
+		return err
 	}
 	uid, ctx := c.GetInt("uid"), c.Request.Context()
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {

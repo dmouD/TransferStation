@@ -1,75 +1,21 @@
-// 低价提醒只比较公开在售的报价版本。站内收件与新价生效同事务，邮件任务另行领取，
+// 低价提醒只比较公开在售的报价版本。收件资格在首售时确定，站内投递和邮件任务另行领取，
 // 不修改商家订阅、密钥策略、钱包或历史价格，也不向供应商做实时探测。
 package station
 
-import (
-	"context"
+import "github.com/gin-gonic/gin"
 
-	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5"
-)
-
-// recordPriceAlert 由已锁定型号的发布事务在写入真实生效版本后调用。平台价始终参与比较。
-// 除其他商家外，再取本商家同规格最近一次在售的报价，跳过下架记录，防止反复上架同价刷提醒。
-// 计费沿用 maximumFee，先合计整笔再向上取整到人民币微元，只有严格低于所有基线才触发。
-func (s *Server) recordPriceAlert(ctx context.Context, tx pgx.Tx, version int) error {
-	// 先按主键取型号，只为这个型号物化候选，避免发布一条报价时扫描所有商家所有型号。
-	rows, err := tx.Query(ctx, localOffers+`, candidates AS MATERIALIZED (
- SELECT * FROM live WHERE model=(SELECT model FROM model_prices WHERE id=$3)
-), published AS (
- SELECT * FROM candidates WHERE id=$3
-), baseline AS (
- SELECT p.id,p.input,p.output,p.context_limit,p.output_limit
- FROM current_prices p WHERE p.provider IS NULL AND p.model=(SELECT model FROM published)
+// personalAlerts 只在当前账号的物理收件箱和待投事件之间合并，发布和后台提交之间也可查看、确认。
+// 先按事件时间和编号取最近 50 条，再读取公开名称和价格规格。
+const personalAlerts = `SELECT i.price_id,e.created,i.mail_revision,i.read_at IS NULL AS unread
+ FROM price_alert_inbox i JOIN price_alert_events e USING(price_id)
+ WHERE i.uid=a.uid AND e.created>now()-interval '30 days'
  UNION ALL
- SELECT p.id,p.input,p.output,p.context_limit,p.output_limit
- FROM candidates p WHERE EXISTS (SELECT FROM published)
- UNION ALL (
- SELECT p.id,p.input,p.output,p.context_limit,p.output_limit
- FROM model_prices p JOIN published n ON p.provider=n.provider AND p.model=n.model
- WHERE p.offered AND p.id<n.id AND p.context_limit=n.context_limit AND p.output_limit=n.output_limit
- ORDER BY p.id DESC LIMIT 1
- ))
- SELECT * FROM baseline`, s.legacyOfferProviders(), s.routes.origins, version)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var reserve, previous int64
-	for rows.Next() {
-		var p price
-		if err = rows.Scan(&p.ID, &p.Input, &p.Output, &p.ContextLimit, &p.OutputLimit); err != nil {
-			return err
-		}
-		amount, err := p.maximumFee(p.OutputLimit, 10000)
-		if err != nil {
-			return err
-		}
-		if p.ID == version {
-			reserve = amount
-		} else if previous == 0 || amount < previous {
-			previous = amount
-		}
-	}
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	if reserve == 0 || reserve >= previous {
-		return nil
-	}
-	// 唯一版本成功落库才有 RETURNING 行。重复处理不能给后开启的账号补发。
-	// 收件人只取本语句快照，禁用账号无收件记录；即使发布回滚也不会残留外发邮件。
-	_, err = tx.Exec(ctx, `WITH posted AS (
- INSERT INTO price_alert_events(price_id,name,reserve,previous)
- SELECT p.id,v.name,$2,$3 FROM model_prices p JOIN providers v ON p.provider=v.id WHERE p.id=$1
- ON CONFLICT DO NOTHING RETURNING price_id,created
-)
- INSERT INTO price_alert_inbox(uid,price_id,mail_revision,next_attempt)
- SELECT a.uid,e.price_id,CASE WHEN a.email THEN a.revision END,CASE WHEN a.email THEN e.created END
- FROM posted e CROSS JOIN price_alert_settings a JOIN users u ON u.id=a.uid
- WHERE a.enabled AND NOT u.banned`, version, reserve, previous)
-	return err
-}
+ SELECT pending.*,true FROM (` + pendingPriceAlerts + `) pending`
+
+// alertIsCurrent 从单个不可变版本 p 的商家、型号查现价。两个字段正好是 current_prices 的
+// 分组键，允许复用既有索引，仍由 live 统一判断授权池和销售范围。
+const alertIsCurrent = `EXISTS(SELECT FROM live offer WHERE offer.provider=p.provider AND offer.model=p.model
+ AND offer.id=p.id OFFSET 0)`
 
 // priceAlerts 只读当前会话的收件箱。开关与记录使用同一快照；关闭后仍可查已收历史。
 // current 仅说明该报价版本仍在售，既不保证实时可调用，也不能据此断言它仍是最低价。
@@ -77,14 +23,12 @@ func (s *Server) priceAlerts(c *gin.Context) error {
 	uid := c.GetInt("uid")
 	rows, err := s.rows(c, localOffers+`
  SELECT coalesce(a.enabled,false) AS enabled,coalesce(a.email,false) AS email,coalesce(a.revision,0) AS revision,
- r.price_id,r.name,r.reserve,r.previous,r.created,r.unread,p.model,p.provider,p.context_limit,p.output_limit,
- EXISTS (SELECT FROM live WHERE id=r.price_id) AS current
+ r.price_id,e.name,e.reserve,e.previous,r.created,r.unread,p.model,p.provider,p.context_limit,p.output_limit,
+ `+alertIsCurrent+` AS current
  FROM (SELECT $3::integer AS uid) u LEFT JOIN price_alert_settings a ON a.uid=u.uid
  LEFT JOIN LATERAL (
-   SELECT e.*, i.read_at IS NULL AS unread FROM price_alert_inbox i JOIN price_alert_events e USING(price_id)
-   WHERE i.uid=u.uid AND e.created>now()-interval '30 days'
-   ORDER BY e.created DESC,e.price_id DESC LIMIT 50
- ) r ON true LEFT JOIN model_prices p ON p.id=r.price_id
+   `+personalAlerts+` ORDER BY created DESC,price_id DESC LIMIT 50
+ ) r ON true LEFT JOIN model_prices p ON p.id=r.price_id LEFT JOIN price_alert_events e ON e.price_id=r.price_id
  ORDER BY r.created DESC,r.price_id DESC`, s.legacyOfferProviders(), s.routes.origins, uid)
 	if err != nil {
 		return err
@@ -107,10 +51,10 @@ func (s *Server) priceAlerts(c *gin.Context) error {
 // alertFlags 只读本人的开关和未读状态。未开启的账号不显示红点；已过期的记录在
 // 后台物理清理前也不会再次出现。使用未读部分索引，不在账户入口加载价格或邮件内容。
 const alertFlags = `coalesce(a.enabled,false) AS alerts_enabled,
- coalesce(a.enabled,false) AND EXISTS (
+ coalesce(a.enabled,false) AND (EXISTS (
   SELECT FROM price_alert_inbox i JOIN price_alert_events e USING(price_id)
   WHERE i.uid=$1 AND i.read_at IS NULL AND e.created>now()-interval '30 days'
- ) AS alerts_unread`
+ ) OR EXISTS (` + pendingPriceAlerts + `)) AS alerts_unread`
 
 // priceAlertStatus 供已开启站内提醒的工作区做轻量复查，不查销售目录或上游。
 func (s *Server) priceAlertStatus(c *gin.Context) error {
@@ -135,14 +79,16 @@ func (s *Server) readPriceAlerts(c *gin.Context) error {
 	if !validListingID(b.PriceID) {
 		return fail(400, "请指定当前提醒版本")
 	}
-	_, err := s.db.Exec(c, `WITH last_seen AS (
- SELECT e.created,e.price_id FROM price_alert_inbox i JOIN price_alert_events e USING(price_id)
- WHERE i.uid=$1 AND i.price_id=$2 AND e.created>now()-interval '30 days'
+	// 如果用户先于后台投递确认，提前写入本人的收件箱。并发冲突只能改已读时间，
+	// 不能覆盖邮件尝试次数、冷却时间或设置代次，更不能替其他账号确认。
+	_, err := s.db.Exec(c, `WITH visible AS MATERIALIZED (
+ SELECT i.* FROM price_alert_settings a CROSS JOIN LATERAL (`+personalAlerts+`) i WHERE a.uid=$1
  )
- UPDATE price_alert_inbox i SET read_at=now()
- FROM price_alert_events e, last_seen seen
- WHERE i.uid=$1 AND i.price_id=e.price_id AND i.read_at IS NULL
- AND (e.created,e.price_id)<=(seen.created,seen.price_id)`, c.GetInt("uid"), b.PriceID)
+ INSERT INTO price_alert_inbox(uid,price_id,mail_revision,next_attempt,read_at)
+ SELECT $1,i.price_id,i.mail_revision,CASE WHEN i.mail_revision IS NOT NULL THEN i.created END,now()
+ FROM visible i JOIN visible seen ON seen.price_id=$2
+ WHERE i.unread AND (i.created,i.price_id)<=(seen.created,seen.price_id) ORDER BY i.price_id
+ ON CONFLICT(uid,price_id) DO UPDATE SET read_at=excluded.read_at WHERE price_alert_inbox.read_at IS NULL`, c.GetInt("uid"), b.PriceID)
 	if err != nil {
 		return err
 	}

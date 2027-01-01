@@ -186,7 +186,7 @@ export function PriceAlerts({
       <section className="panel" aria-labelledby="alert-head" aria-busy={busy}>
         <h3 id="alert-head">最低预留提醒</h3>
         <p>
-          商家新上架或调价后，同一型号的最高预留低于平台标准价、其他在售商家及该商家上一次同规格报价时提醒你。
+          当同一型号的最高预留低于平台标准价、其他在售商家及该商家上次实际可售的同规格报价时提醒你。暂停期间录入的报价在恢复可售后才比较，同一版本只提醒一次。
         </p>
         <div className="priceAlertControls">
           <div>

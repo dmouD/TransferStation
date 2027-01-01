@@ -5,6 +5,7 @@ package station
 import (
 	"context"
 	"errors"
+	"log"
 	"math"
 	"time"
 
@@ -88,6 +89,7 @@ type listingState struct {
 	name                               string
 	baseID, contextLimit, outputLimit  int
 	active, listed, available, compact bool
+	channelActive                      bool
 	old                                adminInput
 }
 
@@ -95,11 +97,17 @@ type listingState struct {
 // 新语句中读取实际价格版本，否则等待期间已提交的版本可能仍不可见。读预览不请求写锁。
 func (s *Server) readListingState(ctx context.Context, tx pgx.Tx, owner listingOwner, model string, lock bool) (listingState, error) {
 	var st listingState
-	q := `SELECT v.name,v.active FROM models m JOIN providers v ON v.id=$1 JOIN channels ch ON ch.id='router' WHERE m.model=$2`
+	q := `SELECT v.name,v.active,ch.active FROM models m JOIN providers v ON v.id=$1 JOIN channels ch ON ch.id='router' WHERE m.model=$2`
 	if lock {
 		q += " FOR UPDATE OF m FOR SHARE OF v,ch"
 	}
-	if err := tx.QueryRow(ctx, q, owner.Provider, model).Scan(&st.name, &st.active); err != nil {
+	started := time.Now()
+	err := tx.QueryRow(ctx, q, owner.Provider, model).Scan(&st.name, &st.active, &st.channelActive)
+	// 统计包含取锁等待的语句耗时，只记录业务编号和耗时，不能把完整耗时当作纯锁等待。
+	if elapsed := time.Since(started); lock && elapsed >= 250*time.Millisecond {
+		log.Printf("商家报价取锁较慢 application=%d elapsed_ms=%d", owner.ID, elapsed.Milliseconds())
+	}
+	if err != nil {
 		return st, err
 	}
 	if lock {
@@ -109,7 +117,7 @@ func (s *Server) readListingState(ctx context.Context, tx pgx.Tx, owner listingO
 		}
 	}
 	// 复用目录查询的授权判定。单项提交不读取平台零售价，忽略展示专用列。
-	err := tx.QueryRow(ctx, listingCatalog+" AND p.model=$4", owner.Provider, s.routes.origins, s.providerKeys[owner.Provider] != "", model).
+	err = tx.QueryRow(ctx, listingCatalog+" AND p.model=$4", owner.Provider, s.routes.origins, s.providerKeys[owner.Provider] != "", model).
 		Scan(nil, &st.baseID, &st.contextLimit, &st.outputLimit, nil, nil, nil, &st.listed, &st.available, &st.compact)
 	if err != nil {
 		return st, err

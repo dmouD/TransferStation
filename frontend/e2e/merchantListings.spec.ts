@@ -129,6 +129,169 @@ async function fillRetail(page: Page, values: string[]) {
   }
 }
 
+test("全局通道暂停时商家仍能撤回和下架，恢复后重新读取才开放调价", async ({
+  page,
+}) => {
+  const unexpected = await mock(page);
+  // 刻意保留可用的型号，确保全局暂停独立于单个商家和型号的状态。
+  let active = false;
+  await page.route("**/api/merchant/listings?page=1", (r) =>
+    r.fulfill({
+      json: {
+        ...base,
+        channel_active: active,
+        models: [model, { ...model, model: "lab/new" }],
+        offers: [offer],
+        pending: [{ ...proposal, model: "lab/pending" }],
+      },
+    }),
+  );
+  await page.setViewportSize({ width: 360, height: 760 });
+  await page.goto(merchant);
+  const board = page.getByRole("region", { name: "商家报价" });
+  const adjust = board.getByRole("button", { name: "调整报价" });
+  await expect(board).toContainText("全局通道已暂停");
+  await expect(board.getByRole("button", { name: "上架模型" })).toBeDisabled();
+  await expect(adjust).toBeDisabled();
+  await expect(board.getByRole("button", { name: "撤回申请" })).toBeEnabled();
+  await expect(
+    board.getByRole("button", { name: "下架", exact: true }),
+  ).toBeEnabled();
+  await expect(board.getByLabel("当前报价", { exact: true })).not.toContainText(
+    "在售",
+  );
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(360);
+  active = true;
+  await board.getByRole("button", { name: "刷新报价" }).click();
+  await expect(adjust).toBeEnabled();
+  await expect(board.getByRole("button", { name: "上架模型" })).toBeEnabled();
+  await expect(board).not.toContainText("全局通道已暂停");
+  expect(unexpected).toEqual([]);
+});
+
+test("通过审核时遇全局暂停会保留申请，刷新后仍可驳回或取消排期", async ({
+  page,
+}) => {
+  const unexpected = await mock(page, true);
+  let writes = 0;
+  await page.route("**/api/admin/listings?*", (r) => {
+    const queued =
+      new URL(r.request().url()).searchParams.get("status") === "scheduled";
+    return r.fulfill({
+      json: {
+        channel_active: writes === 0,
+        items: queued
+          ? [
+              {
+                ...increase,
+                id: 109,
+                status: "scheduled",
+                effective_at: scheduled,
+              },
+            ]
+          : [increase],
+        more: false,
+      },
+    });
+  });
+  await page.route("**/api/admin/listings/review", (r) => {
+    writes++;
+    return r.fulfill({
+      status: 409,
+      json: { error: { message: "全局通道已暂停，恢复后再审核" } },
+    });
+  });
+  await page.goto(admin);
+  const queue = page.getByRole("region", { name: "报价审核" });
+  const modal = page.getByRole("dialog");
+  const approve = queue.getByRole("button", { name: "通过审核" });
+  await approve.click();
+  await modal.getByRole("button", { name: "确认通过审核" }).click();
+  await expect(modal.getByRole("alert")).toContainText("全局通道已暂停");
+  await expect(modal.getByRole("button", { name: "确认通过审核" })).toHaveCount(
+    0,
+  );
+  await modal.getByRole("button", { name: "刷新并核对" }).click();
+  await expect(queue).toContainText("全局通道已暂停");
+  await expect(approve).toBeDisabled();
+  await expect(
+    queue.getByRole("button", { name: "驳回", exact: true }),
+  ).toBeEnabled();
+  await queue.getByLabel("报价审核状态").selectOption("scheduled");
+  await expect(queue).toContainText("19:09:10");
+  await expect(queue.getByRole("button", { name: "取消排期" })).toBeEnabled();
+  expect(writes).toBe(1);
+  expect(unexpected).toEqual([]);
+});
+
+test("预览和提交限流时保留报价草稿，手动重试遇全局暂停后必须重新核对", async ({
+  page,
+}) => {
+  const unexpected = await mock(page);
+  let reads = 0,
+    writes = 0;
+  const limit = {
+    status: 429,
+    json: { error: { message: "操作过于频繁，请稍后再试" } },
+  };
+  await page.route("**/api/merchant/listings?page=1", (r) =>
+    r.fulfill({ json: { ...base, channel_active: writes < 2 } }),
+  );
+  await page.route("**/api/merchant/listings/preview", (r) =>
+    r.fulfill(
+      ++reads === 1
+        ? limit
+        : {
+            json: {
+              proposal: {
+                ...proposal,
+                ...r.request().postDataJSON(),
+                status: "preview",
+              },
+            },
+          },
+    ),
+  );
+  await page.route("**/api/merchant/listings/submit", (r) =>
+    r.fulfill(
+      ++writes === 1
+        ? limit
+        : {
+            status: 409,
+            json: { error: { message: "全局通道已暂停，恢复后再调价" } },
+          },
+    ),
+  );
+  await page.goto(merchant);
+  const add = page.getByRole("button", { name: "上架模型" });
+  await add.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("上架型号").selectOption(model.model);
+  await fillRetail(page, ["1.000001", "0", "3.5"]);
+  const preview = dialog.getByRole("button", { name: "预览变更" });
+  await preview.click();
+  await expect(dialog.getByRole("alert")).toContainText("过于频繁");
+  await expect(dialog.getByLabel("未缓存输入售价")).toHaveValue("1.000001");
+  expect(reads).toBe(1);
+  await preview.click();
+  const submit = dialog.getByRole("button", { name: "确认提交" });
+  await submit.click();
+  await expect(dialog.getByRole("alert")).toContainText("过于频繁");
+  await expect(
+    dialog.getByRole("group", { name: "只读报价预览" }),
+  ).toContainText("¥1.000001");
+  expect(writes).toBe(1);
+  await submit.click();
+  await expect(dialog.getByRole("alert")).toContainText("全局通道已暂停");
+  await expect(submit).toHaveCount(0);
+  await dialog.getByRole("button", { name: "刷新并核对" }).click();
+  await expect(add).toBeDisabled();
+  expect([reads, writes]).toEqual([2, 2]);
+  expect(unexpected).toEqual([]);
+});
+
 test("商家核对首发型号与六位小数，预览不写入，退回修改必须重新预览，提交后可撤回", async ({
   page,
 }) => {
@@ -503,6 +666,7 @@ test("运营拒绝与取消排期须留理由，翻页和筛选不复用上次�
   await page.getByRole("button", { name: "下一页" }).click();
   await expect(page.getByText(/较早的记录/)).toBeVisible();
   await expect(page.getByText("late-response")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "下一页" })).toBeDisabled();
   await page.getByRole("button", { name: "上一页" }).click();
   await expect(page.getByText(/处理说明.*成本调整/)).toBeVisible();
 });

@@ -88,21 +88,23 @@ function AuthStep({
     };
   }, []);
   const [busy, setBusy] = useState(false);
+  // 发码和表单提交共用同步锁。按钮状态更新前的双击、回车和表单校验回调也要互斥。
+  const pending = useRef(false);
   // 普通登录不显示、不提交管理员凭据。只有服务端核实密码并要求动态码，或用户主动选择时展开。
   const [admin, setAdmin] = useState(false);
   const [sending, setSending] = useState(false);
   const login = mode === "login",
     register = mode === "register";
   const send = async () => {
-    if (sending) return;
+    if (!active.current || pending.current) return;
+    pending.current = true;
     setSending(true);
     try {
-      await form.validateFields(["email"]);
-      if (!active.current) return;
-      const res = await api("auth/code", {
-        email: form.getFieldValue("email"),
-      });
-      if (!active.current) return;
+      const { email } = await form.validateFields(["email"]);
+      if (!active.current || form.getFieldValue("email") !== email) return;
+      const res = await api("auth/code", { email });
+      // 请求途中改了邮箱时，不能把上一邮箱的本机验证码填到新邮箱下。
+      if (!active.current || form.getFieldValue("email") !== email) return;
       if (res.local_code) form.setFieldValue("code", res.local_code);
       message.success(
         res.local_code ? "本机验证码已填入" : "验证码已发送，有效期为 10 分钟",
@@ -110,11 +112,13 @@ function AuthStep({
     } catch (e) {
       if (active.current && e instanceof Error) message.error(e.message);
     } finally {
-      setSending(false);
+      pending.current = false;
+      if (active.current) setSending(false);
     }
   };
   const submit = async (values: object) => {
-    if (busy) return;
+    if (!active.current || pending.current) return;
+    pending.current = true;
     setBusy(true);
     try {
       await api("auth/" + mode, values);
@@ -132,7 +136,8 @@ function AuthStep({
         setAdmin(true);
       message.error((e as Error).message);
     } finally {
-      setBusy(false);
+      pending.current = false;
+      if (active.current) setBusy(false);
     }
   };
   return (
@@ -227,7 +232,7 @@ function AuthStep({
                     maxLength={6}
                   />
                 </Form.Item>
-                <Button loading={sending} onClick={send}>
+                <Button loading={sending} disabled={busy} onClick={send}>
                   发送验证码
                 </Button>
               </div>
@@ -248,7 +253,9 @@ function AuthStep({
           type="primary"
           htmlType="submit"
           loading={busy}
-          disabled={register && info.settings.registration === "closed"}
+          disabled={
+            sending || (register && info.settings.registration === "closed")
+          }
         >
           {title}
         </Button>

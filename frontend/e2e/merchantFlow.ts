@@ -3,6 +3,64 @@
  */
 import { expect, type Page } from "@playwright/test";
 
+/** 使用运营可见的通道开关，等服务端回读到相反动作后再继续，避免靠固定延时判断提交结果。 */
+async function setChannel(admin: Page, active: boolean) {
+  await admin.getByRole("link", { name: "上游渠道", exact: true }).click();
+  const action = active ? "恢复服务" : "暂停服务";
+  await admin.getByRole("button", { name: action, exact: true }).click();
+  const modal = admin.getByRole("dialog");
+  await expect(modal).toContainText("原定时间");
+  await modal.getByRole("button", { name: "确认" + action }).click();
+  await expect(modal).toHaveCount(0);
+  await expect(
+    admin.getByRole("button", {
+      name: active ? "暂停服务" : "恢复服务",
+      exact: true,
+    }),
+  ).toBeEnabled();
+}
+
+/** 第二家商家仍由运营代管。维护时先后录入两版更低的价格，前一版更便宜但从未开售。
+ * 最终版本首次可售时与北辰现价比较，重复启停不能多发。所有金额按整笔最高预留微元断言。
+ */
+async function verifyAgencyRestore(admin: Page, customer: Page) {
+  const inbox = async () =>
+    (await (await customer.request.get("/api/price-alerts")).json()).items;
+  await setChannel(admin, false);
+  await admin.getByRole("link", { name: "商家管理", exact: true }).click();
+  await expect(admin.getByText(/全局通道已暂停/)).toBeVisible();
+  await admin.getByLabel("筛选商家").selectOption("south");
+  const row = admin
+    .getByRole("table", { name: "商家报价管理" })
+    .locator("tbody tr");
+  const editor = admin.getByRole("dialog");
+  for (const [input, output] of [
+    ["0.30", "0.80"],
+    ["0.40", "0.90"],
+  ]) {
+    await row.getByRole("button", { name: "更新报价" }).click();
+    await editor.locator("#input").fill(input);
+    await editor.locator("#output").fill(output);
+    await editor.locator("button[type=submit]").click();
+    await expect(editor).toHaveCount(0);
+    await expect(row).toContainText("¥" + input);
+    expect(await inbox()).toHaveLength(1);
+  }
+  await setChannel(admin, true);
+  const items = await inbox();
+  expect(items).toHaveLength(2);
+  expect(items[0]).toMatchObject({
+    provider: "south",
+    reserve: 11600,
+    previous: 13200,
+    current: true,
+    unread: true,
+  });
+  await setChannel(admin, false);
+  await setChannel(admin, true);
+  expect(await inbox()).toEqual(items);
+}
+
 /** 从运营代管移交自助经营，再验证降价提醒、缓存涨价的审核及待生效期间的撤回。 */
 export async function verifyMerchantFlow(admin: Page, customer: Page) {
   const modal = customer.getByRole("dialog");
@@ -82,8 +140,19 @@ export async function verifyMerchantFlow(admin: Page, customer: Page) {
   await expect(modal).toContainText("延迟 3 小时");
   await submit.click();
   await expect(pending).toContainText("待审核");
+  // 全局暂停后两端都能看到原提案。商家仍可撤回，运营只能驳回，恢复后核对同一提案再审批。
+  await setChannel(admin, false);
+  await customer.getByRole("button", { name: "刷新报价" }).click();
+  await expect(customer.getByText(/全局通道已暂停/)).toBeVisible();
+  await expect(pending.getByRole("button", { name: "撤回申请" })).toBeEnabled();
+  await admin.getByRole("link", { name: "商家审核", exact: true }).click();
   await admin.getByRole("link", { name: "报价审核", exact: true }).click();
   const queue = admin.getByRole("region", { name: "报价审核" });
+  await expect(queue.getByRole("button", { name: "通过审核" })).toBeDisabled();
+  await expect(queue.getByRole("button", { name: "驳回" })).toBeEnabled();
+  await setChannel(admin, true);
+  await admin.getByRole("link", { name: "商家审核", exact: true }).click();
+  await admin.getByRole("link", { name: "报价审核", exact: true }).click();
   await queue.getByRole("button", { name: "通过审核" }).click();
   await expect(manager.getByLabel("采购币种")).toHaveCount(0);
   await manager.getByRole("button", { name: "确认通过审核" }).click();
@@ -128,6 +197,7 @@ export async function verifyMerchantFlow(admin: Page, customer: Page) {
   await expect(live).toContainText("在售");
   // 同价重新上架不会制造新低。旧提醒固定指向历史版本，已结账单仍按原价查询。
   expect((await inbox()).items).toHaveLength(1);
+  await verifyAgencyRestore(admin, customer);
   const bills = await (
     await customer.request.get("/api/data/requests?provider=north")
   ).json();

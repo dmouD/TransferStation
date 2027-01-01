@@ -7,6 +7,7 @@ import json
 import os
 import threading
 import unittest
+from contextlib import closing
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
@@ -84,6 +85,22 @@ class MockRouterTest(unittest.TestCase):
                     if headers == ANTHROPIC:
                         self.assertEqual(data["last_id"], expected[-1])
                         self.assertFalse(data["has_more"])
+
+    def test_auth_shape(self):
+        """无凭据、空值、重复和混合身份在目录、普通与压缩端点都不得通过。"""
+        for path in ("/v1/models", RESPONSES, RESPONSES + "/compact", CHAT, MESSAGES):
+            for headers in ({}, {"Authorization": "Bearer "}, {"Authorization": "Bearer demo extra"},
+                            {"Authorization": "Basic demo"}, {**BEARER, **ANTHROPIC}):
+                with self.subTest(path=path, names=tuple(headers)):
+                    self.assertEqual(self.request(path, None if path == "/v1/models" else self.fixture(path), headers).status, 401)
+        for headers in (BEARER, ANTHROPIC):
+            with closing(HTTPConnection(*self.address, timeout=2)) as conn:
+                conn.putrequest("GET", "/v1/models")
+                for k, v in headers.items():
+                    conn.putheader(k, v)
+                    conn.putheader(k, v)
+                conn.endheaders()
+                self.assertEqual(conn.getresponse().status, 401)
 
     def test_route_failures(self):
         """目录失败和错误的主备型号映射继续触发旧场景，Messages 还要验证版本和认证头。"""

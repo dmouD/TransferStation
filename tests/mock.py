@@ -34,15 +34,19 @@ class MockRouter(BaseHTTPRequestHandler):
         return DEFAULT_MODELS + (EXTRA_MODELS if os.getenv("TS_MOCK_EXTRA_MODELS") == "1" else ())
 
     def _credential(self, messages):
-        """Messages 必须由网关显式重建授权和版本。其余接口沿用原来的 Bearer 替身。"""
-        auth = self.headers.get("Authorization", "")
-        key = self.headers.get("X-Api-Key", "")
-        version = self.headers.get("Anthropic-Version", "")
+        """对每个入口核对唯一的非空身份，避免模拟上游掩盖网关遗漏或混合认证头的问题。"""
+        auth = self.headers.get_all("Authorization", [])
+        key = self.headers.get_all("X-Api-Key", [])
+        version = self.headers.get_all("Anthropic-Version", [])
         if messages:
-            return key if key and version == "2023-06-01" and not auth else None
-        if key or version:
+            if auth or len(key) != 1 or version != ["2023-06-01"]:
+                return None
+            value = key[0]
+        elif key or version or len(auth) != 1 or not auth[0].startswith("Bearer "):
             return None
-        return auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
+        else:
+            value = auth[0][len("Bearer "):]
+        return value if value and not any(c.isspace() for c in value) else None
 
     def do_GET(self):
         """主线目录模拟临时故障。网关只能在发起付费推理之前切换备线。"""
@@ -76,7 +80,7 @@ class MockRouter(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         key = self._credential(path == MESSAGES)
-        if key is None or (path == CHAT and not key):
+        if key is None:
             self.send_error(401)
             return
         try:

@@ -3,7 +3,6 @@
 package station
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -60,11 +59,7 @@ func relayEvents(c *gin.Context, res *http.Response, reply *wire.Reply, source, 
 	c.Header("X-Accel-Buffering", "no")
 	c.Writer.Flush()
 	ctx := c.Request.Context()
-	scanner := bufio.NewScanner(res.Body)
-	const limit = 32 << 20
-	scanner.Buffer(make([]byte, 32<<10), limit)
-	var frame bytes.Buffer
-	var event string
+	reader := newSSEReader(res.Body, secret)
 	blocked := false
 	emit := func(event string, data []byte) error {
 		if bytes.Contains(data, secret) {
@@ -74,69 +69,31 @@ func relayEvents(c *gin.Context, res *http.Response, reply *wire.Reply, source, 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if event != "" {
-			if _, err := io.WriteString(c.Writer, "event: "+event+"\n"); err != nil {
-				return err
-			}
-		}
-		for line := range bytes.SplitSeq(data, []byte("\n")) {
-			if _, err := io.WriteString(c.Writer, "data: "); err != nil {
-				return err
-			}
-			if _, err := c.Writer.Write(line); err != nil {
-				return err
-			}
-			if _, err := io.WriteString(c.Writer, "\n"); err != nil {
-				return err
-			}
-		}
-		if _, err := io.WriteString(c.Writer, "\n"); err != nil {
+		if err := writeEvent(c.Writer, event, data); err != nil {
 			return err
 		}
 		c.Writer.Flush()
 		return nil
 	}
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if bytes.Contains(line, secret) {
+	for {
+		event, data, ok := reader.next()
+		if !ok {
 			break
 		}
-		if len(line) != 0 {
-			if value, ok := bytes.CutPrefix(line, []byte("event:")); ok {
-				if len(value) > 180 || event != "" {
-					break
-				}
-				event = string(bytes.TrimSpace(value))
-				continue
+		if data == nil {
+			if ctx.Err() != nil {
+				break
 			}
-			if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
-				if frame.Len()+len(data)+1 > limit {
-					break
-				}
-				if frame.Len() > 0 {
-					frame.WriteByte('\n')
-				}
-				frame.Write(bytes.TrimPrefix(data, []byte(" ")))
-			}
-			continue
-		}
-		if event == "error" {
-			break
-		}
-		if frame.Len() == 0 {
-			event = ""
 			continue
 		}
 		// 显式事件名与 JSON 事件必须一致，避免把标记为错误的帧误作完成事件。
 		if event != "" && event != "message" {
 			var meta struct{ Type string }
-			if upstream == wire.Chat || json.Unmarshal(frame.Bytes(), &meta) != nil || meta.Type != event {
+			if upstream == wire.Chat || json.Unmarshal(data, &meta) != nil || meta.Type != event {
 				break
 			}
 		}
-		event = ""
-		err = reply.Event(frame.Bytes(), emit)
-		frame.Reset()
+		err = reply.Event(data, emit)
 		if reply.Done && !blocked {
 			accepted()
 			return nil

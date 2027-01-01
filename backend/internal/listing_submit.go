@@ -34,7 +34,19 @@ func (s *Server) proposeListing(preview bool) handler {
 		uid, ctx := c.GetInt("uid"), c.Request.Context()
 		options := pgx.TxOptions{}
 		if preview {
+			if err := s.controlLimit(c, "listing-preview", 60); err != nil {
+				return err
+			}
 			options = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+		} else {
+			// 单独保留下架额度，防止调价操作耗尽配额后，商家无法及时停止销售。
+			scope := "listing-submit"
+			if !*b.Active {
+				scope = "listing-delist"
+			}
+			if err := s.controlLimit(c, scope, 20); err != nil {
+				return err
+			}
 		}
 		var result map[string]any
 		err := pgx.BeginTxFunc(ctx, s.db, options, func(tx pgx.Tx) error {
@@ -45,6 +57,9 @@ func (s *Server) proposeListing(preview bool) handler {
 			st, err := s.readListingState(ctx, tx, owner, b.Model, !preview)
 			if err != nil {
 				return err
+			}
+			if *b.Active && !st.channelActive {
+				return fail(409, "全局通道已暂停，恢复后再预览或提交报价")
 			}
 			var pending bool
 			if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM merchant_proposals WHERE application_id=$1 AND model=$2
@@ -130,11 +145,17 @@ func (s *Server) withdrawListing(c *gin.Context) error {
 	if !validListingID(input.ID) {
 		return fail(400, "请指定有效的报价提案")
 	}
+	if err := s.controlLimit(c, "listing-withdraw", 30); err != nil {
+		return err
+	}
 	ctx, uid := c.Request.Context(), c.GetInt("uid")
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		var appID int
+		// 登录检查与写事务间可能已经发生封禁。在锁提案前与审批一样锁定授权代次和用户，
+		// 等候封禁提交后按新资格重新判断，不能覆盖封禁事务已写入的失效原因。
 		if err := tx.QueryRow(ctx, `SELECT a.id FROM merchant_applications a JOIN merchant_proposals p ON p.application_id=a.id
-   WHERE p.id=$1 AND a.uid=$2 AND a.status='approved' FOR SHARE OF a`, input.ID, uid).Scan(&appID); err != nil {
+   JOIN users u ON u.id=a.uid WHERE p.id=$1 AND a.uid=$2 AND a.status='approved'
+   AND NOT u.banned AND NOT u.admin FOR SHARE OF a,u`, input.ID, uid).Scan(&appID); err != nil {
 			return err
 		}
 		return closeProposal(ctx, tx, input.ID, uid, "withdrawn", "商家撤回")

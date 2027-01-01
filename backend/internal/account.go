@@ -114,7 +114,8 @@ func (s *Server) account(c *gin.Context) error {
 		c.SetCookie("station", "", -1, "/api", "", !s.local, true)
 		return err
 	case "preferences":
-		_, err := s.db.Exec(c, "UPDATE users SET low_balance=$2,reminded=false WHERE id=$1", uid, b.Amount)
+		// 新阈值开启新一轮提醒，旧租约的发送结果不能覆盖这次选择。
+		_, err := s.db.Exec(c, "UPDATE users SET low_balance=$2,reminded=false,balance_notice_after='-infinity' WHERE id=$1", uid, b.Amount)
 		return err
 	case "password":
 		var old string

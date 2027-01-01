@@ -1,6 +1,12 @@
 /** 在本机构建的静态站点上验证抓取和正常浏览。公开页检查不依赖用户数据，也不访问外部搜索服务。 */
 import { expect, test } from "@playwright/test";
 
+// 静态检查不依赖真实会话或目录。需要动态报价的用例会单独注册本机替身。
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/**", (route) => route.abort());
+  await page.route("**/v1/**", (route) => route.abort());
+});
+
 // 独立列出对外承诺的地址，防止误删页面时站点地图和实现一起缩减却仍通过测试。
 const paths = [
   "/",
@@ -128,6 +134,14 @@ test("站点地图只收录公开页面，账户页明确禁止索引，未知�
 }) => {
   const robots = await (await request.get("/robots.txt")).text();
   expect(robots).toContain("Sitemap: " + baseURL + "/sitemap.xml");
+  // 允许项精确覆盖首页目录与广场使用的查询串，不能顺带放开其他 API 或付费路径。
+  const rules = robots.split(/\r?\n/);
+  expect(rules.filter((rule) => rule.startsWith("Allow: "))).toEqual([
+    "Allow: /api/public$",
+    "Allow: /api/public?showcase=1$",
+  ]);
+  expect(rules).toContain("Disallow: /api/");
+  expect(rules).toContain("Disallow: /v1/");
   const sitemap = await (await request.get("/sitemap.xml")).text();
   const urls = Array.from(
     sitemap.matchAll(/<loc>([^<]+)<\/loc>/g),

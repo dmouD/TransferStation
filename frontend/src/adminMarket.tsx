@@ -1,8 +1,9 @@
 /** 运营市场从管理员接口读取配置信息和报价版本，只通过已有的工作区表单发布新版本。 */
-import { useEffect, useRef, useState } from "react";
-import { App, Button } from "antd";
+import { useState } from "react";
+import { Alert, Button } from "antd";
 import { Plus, Store, Tags } from "lucide-react";
-import { api, money } from "./api";
+import { money } from "./api";
+import { useUpstreamCheck } from "./upstreamCheck";
 import { offerEditor, type Action } from "./forms";
 import {
   MerchantName,
@@ -37,58 +38,28 @@ function providerEditor(ids: string[], v?: Provider): Action {
 
 /** 管理视图只做商家资料、报价和只读目录核对。线路与凭据由独立的上游调度页管理。 */
 export function AdminMarket({ data, edit }: { data: MarketData; edit: Edit }) {
-  const { modal, message } = App.useApp();
-  const [checking, setChecking] = useState("");
+  const { checking, verify, directory } = useUpstreamCheck();
   const [filter, setFilter] = useState("");
   const available = (data.configured ?? []).filter(
     (id) => !data.providers.some((v) => v.id === id),
   );
   const offers = data.offers.filter((p) => !filter || p.provider === filter);
+  const paused = data.channel_active === false;
   const managed = new Map(
     data.providers
       .filter((v) => v.managed)
       .map((v) => [v.id, v.application_id]),
   );
-  // 切离运营端时中止查询，避免在客户工作区显示内部工作空间的模型清单。
-  const pending = useRef<AbortController | null>(null);
-  const directory = useRef<ReturnType<typeof modal.info> | null>(null);
-  useEffect(
-    () => () => {
-      pending.current?.abort();
-      directory.current?.destroy();
-    },
-    [],
-  );
-  async function verify(v: Provider) {
-    if (pending.current) return;
-    const controller = new AbortController();
-    pending.current = controller;
-    setChecking(v.id);
-    try {
-      const result = await api<{ models: string[] }>(
-        "admin/health",
-        {
-          provider: v.id,
-        },
-        controller.signal,
-      );
-      if (controller.signal.aborted) return;
-      directory.current?.destroy();
-      directory.current = modal.info({
-        title: v.name + " · 上游可用模型",
-        content:
-          result.models.join("、") ||
-          "目录为空，请检查该商家的线路和模型授权。",
-      });
-    } catch (e) {
-      if (!controller.signal.aborted) message.error((e as Error).message);
-    } finally {
-      pending.current = null;
-      if (!controller.signal.aborted) setChecking("");
-    }
-  }
   return (
     <>
+      {directory}
+      {paused && (
+        <Alert
+          type="warning"
+          title="全局通道已暂停，仍可维护代运营报价和紧急下架。"
+          description="恢复可售后才会与上次实际可售的同规格报价比较，符合条件的同一版本只提醒一次。待审核提案和排期会保留，恢复后按原定时间重新核对。"
+        />
+      )}
       <section className="panel merchants">
         <div className="marketTitle">
           <div>
@@ -157,7 +128,7 @@ export function AdminMarket({ data, edit }: { data: MarketData; edit: Edit }) {
                       {v.subscribers} 人订阅 ·{" "}
                       {
                         data.offers.filter(
-                          (p) => p.provider === v.id && p.available,
+                          (p) => !paused && p.provider === v.id && p.available,
                         ).length
                       }{" "}
                       个在售模型
@@ -250,10 +221,10 @@ export function AdminMarket({ data, edit }: { data: MarketData; edit: Edit }) {
                     <td data-label="输出">{money(p.output)}</td>
                     <td data-label="销售状态">
                       {p.relist_required && managed.has(p.provider)
-                        ? p.available
+                        ? !paused && p.available
                           ? "在售 · 调价需重新上架"
                           : "需重新上架"
-                        : p.available
+                        : !paused && p.available
                           ? "在售"
                           : !p.offered
                             ? "已下架"

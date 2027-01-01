@@ -55,11 +55,10 @@ type messageFrame struct {
 }
 
 type responseFrame struct {
-	ID, Status string
-	Output     []block
-	Usage      *counts
-	Error      json.RawMessage
-	Details    struct{ Reason string } `json:"incomplete_details"`
+	ResponseState
+	Output  []block
+	Usage   *counts
+	Details struct{ Reason string } `json:"incomplete_details"`
 }
 
 // hasValue 只把未提供及显式 null 当作没有错误或没有旧工具调用。
@@ -69,6 +68,11 @@ func hasValue(data json.RawMessage) bool {
 
 // JSON 把完整上游 JSON 变换到指定的入口协议。只有完成验收后网关才向客户提交 HTTP 200。
 func (r *Reply) JSON(raw []byte) ([]byte, error) {
+	// 快照只能验收一次，也不能替换已经部分读取或失败的流。
+	if r.closed || r.size != 0 {
+		return nil, errReply
+	}
+	r.closed = true
 	switch r.up {
 	case Chat:
 		var frame chatFrame
@@ -180,12 +184,8 @@ func (r *Reply) messageBlock(i int, b block, stream bool, out Emit) error {
 	case "text":
 		return r.addText(b.Text, out)
 	case "tool_use":
-		if r.up != r.client && hasValue(b.Namespace) {
+		if b.ID == "" || b.Name == "" || r.up != r.client && hasValue(b.Namespace) {
 			return errReply
-		}
-		c, err := r.call(i, b.ID, b.Name)
-		if err != nil {
-			return err
 		}
 		if stream {
 			var obj map[string]json.RawMessage
@@ -198,6 +198,12 @@ func (r *Reply) messageBlock(i int, b block, stream bool, out Emit) error {
 			if !bytes.HasPrefix(bytes.TrimSpace(b.Input), []byte("{")) {
 				return errReply
 			}
+		}
+		c, err := r.call(i, b.ID, b.Name)
+		if err != nil {
+			return err
+		}
+		if !stream {
 			c.args.Write(b.Input)
 		}
 	case "thinking", "redacted_thinking":
@@ -211,28 +217,19 @@ func (r *Reply) messageBlock(i int, b block, stream bool, out Emit) error {
 // responseSnapshot 核实 Responses 的真实终态。部分兼容服务只发最后快照，
 // 补发未送达的尾段，已送达的前缀必须与快照相同，禁止重复输出或拼接另一条答案。
 func (r *Reply) responseSnapshot(frame responseFrame, expected string) error {
-	if frame.ID == "" || r.upstreamID != "" && frame.ID != r.upstreamID {
-		return errReply
-	}
-	if expected != "" && frame.Status != "" && frame.Status != expected {
+	status, ok := frame.TerminalStatus(expected)
+	if !ok || r.upstreamID != "" && frame.ID != r.upstreamID {
 		return errReply
 	}
 	r.upstreamID = frame.ID
-	if frame.Status == "" {
-		frame.Status = expected
-	}
 	// 已确认失败的响应也可能有真实消耗。只接受状态一致的原始用量，绝不回显错误正文。
-	if frame.Status == "failed" {
+	switch status {
+	case "failed":
 		if frame.Usage != nil {
 			r.Usage = frame.Usage.tokens(Responses)
 		}
 		return errReply
-	}
-	if hasValue(frame.Error) {
-		return errReply
-	}
-	switch frame.Status {
-	case "completed", "":
+	case "completed":
 		r.stop = "stop"
 	case "incomplete":
 		switch frame.Details.Reason {
@@ -243,8 +240,6 @@ func (r *Reply) responseSnapshot(frame responseFrame, expected string) error {
 		default:
 			return errReply
 		}
-	default:
-		return errReply
 	}
 	if frame.Usage != nil {
 		r.usage = *frame.Usage

@@ -49,6 +49,7 @@ func (s *Server) applyDueListings(ctx context.Context) error {
 func (s *Server) dueListingPage(ctx context.Context, after listingCursor) ([]listingCursor, error) {
 	rows, err := s.db.Query(ctx, `SELECT effective_at,id FROM merchant_proposals
  WHERE status='scheduled' AND effective_at<=statement_timestamp() AND (effective_at,id)>($1,$2)
+ AND EXISTS(SELECT FROM channels WHERE id='router' AND active)
  ORDER BY effective_at,id LIMIT $3`, after.EffectiveAt, after.ID, listingBatchSize)
 	if err != nil {
 		return nil, err

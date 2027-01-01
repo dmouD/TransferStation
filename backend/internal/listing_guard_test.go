@@ -95,7 +95,8 @@ func TestListingJobRecovery(t *testing.T) {
 	d.must("/api/price-alerts", listingBuyer, `{"enabled":true,"email":true,"revision":0}`, 200)
 	listingResponse(d, listingSubmit, firstListing, "pending")
 	listingResponse(d, listingReview, initialApproval, "published")
-	// 输入小幅上涨、输出下降，整笔预留同步下降，以验证失败回滚覆盖收件箱。
+	drainAlerts(t, d.s)
+	// 输入小幅上涨、输出下降，整笔预留同步下降，以验证失败回滚不会生成新的投递事件。
 	listingResponse(d, listingSubmit, listingChange(2, 701000, 0, 900000), "scheduled")
 	matureListing(d, 2)
 	d.exec(`ALTER TABLE audit_logs ADD CONSTRAINT fail_publication CHECK (action<>'listing_publish') NOT VALID`)
@@ -120,6 +121,7 @@ func TestListingJobRecovery(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	drainAlerts(t, d.s)
 	d.check(`(SELECT count(*)=2 FROM price_alert_events)
  AND (SELECT count(*)=2 FROM price_alert_inbox WHERE uid=803 AND next_attempt IS NOT NULL)
  AND (SELECT count(*)=2 FROM audit_logs WHERE action='listing_publish')

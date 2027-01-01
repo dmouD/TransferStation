@@ -23,7 +23,7 @@ var customerQueries = map[string]string{
  p.output AS price_output,b.amount AS reserved,r.state,r.status,r.limited,r.input,r.cached,r.output,r.fee,r.elapsed,r.created,
  r.route_strategy,r.route_reason,r.route_switched
  FROM requests r JOIN model_prices p ON p.id=r.price_id JOIN billing_reservations b ON b.request_id=r.id WHERE r.uid=$1`,
-	"topups": "SELECT r.id,p.amount,r.redeemed FROM redemption_codes r JOIN payment_orders p USING(reference) WHERE r.uid=$1 ORDER BY redeemed DESC",
+	"topups": "SELECT r.id,p.amount,r.redeemed FROM redemption_codes r JOIN payment_orders p USING(reference) WHERE r.uid=$1 ORDER BY redeemed DESC,r.id DESC",
 }
 
 var adminQueries = map[string]string{
@@ -64,6 +64,16 @@ var adminQueries = map[string]string{
  (SELECT count(*) FROM requests WHERE state='loss') AS loss`,
 }
 
+// tableOffset 统一限制通用表格、商家资格与提案队列的扫描深度。仅省略页码时默认第一页，
+// 重复或越界值都明确报错，避免错误地把旧请求显示为第一页的新数据。
+func tableOffset(c *gin.Context, size int) (int, error) {
+	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
+	if err != nil || page < 1 || page > 1000 || len(c.QueryArray("page")) > 1 {
+		return 0, fail(400, "页码应为 1 至 1000，请缩小筛选范围")
+	}
+	return (page - 1) * size, nil
+}
+
 // data 在已授权的视图上做分页和文本筛选，查询参数不拼接进 SQL。每页多读一行以判断是否有下一页。
 func (s *Server) data(c *gin.Context) error {
 	table := c.Param("table")
@@ -89,17 +99,34 @@ func (s *Server) data(c *gin.Context) error {
 	if q == "" {
 		return fail(404, "没有此项数据")
 	}
-	page, _ := strconv.Atoi(c.Query("page"))
-	if page < 1 || page > 1000000 {
-		page = 1
+	offset, err := tableOffset(c, 50)
+	if err != nil {
+		return err
 	}
 	filter := strings.TrimSpace(c.Query("q"))
 	if len(filter) > 128 {
 		return fail(400, "搜索词过长")
 	}
-	q = fmt.Sprintf("SELECT v.* FROM (%s) v WHERE $%d::text='' OR position(lower($%d) in lower(row_to_json(v)::text))>0 LIMIT 51 OFFSET $%d", q, len(args)+1, len(args)+1, len(args)+2)
-	rows, err := s.rows(c, q, append(args, filter, (page-1)*50)...)
+	// 过滤前已绑定角色和客户编号。空搜索直接走有序索引，不构造整行 JSON。
+	// 关键词搜索的代价随历史记录增长，跨表共用更小的预算，避免挤占普通翻页。
+	if err = s.controlLimit(c, "table-list", 120); err != nil {
+		return err
+	}
+	if filter != "" {
+		if err = s.controlLimit(c, "table-search", 30); err != nil {
+			return err
+		}
+		args = append(args, filter)
+		q = fmt.Sprintf("SELECT v.* FROM (%s) v WHERE position(lower($%d::text) in lower(row_to_json(v)::text))>0", q, len(args))
+	}
+	q = fmt.Sprintf("%s LIMIT 51 OFFSET $%d", q, len(args)+1)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+	defer cancel()
+	rows, err := s.rows(ctx, q, append(args, offset)...)
 	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return fail(503, "查询超时，请缩小筛选范围")
+		}
 		return err
 	}
 	more := len(rows) > 50
@@ -228,6 +255,9 @@ func (s *Server) admin(c *gin.Context) error {
 		case "provider":
 			target = fmt.Sprintf("%s active=%t", b.Provider, b.Active)
 			err = s.saveProvider(c, tx, b)
+			if err == nil {
+				err = s.syncSalesScope(c, tx, b.Provider, b.Active)
+			}
 			if err == nil && !b.Active {
 				err = invalidateProposals(c, tx, actor, b.Provider, "", 0, "商家已暂停销售，请在恢复后重新提交")
 			}
@@ -266,6 +296,9 @@ func (s *Server) admin(c *gin.Context) error {
 		case "channel":
 			target = fmt.Sprint("router ", b.Active)
 			err = exec("UPDATE channels SET active=$1 WHERE id='router'", b.Active)
+			if err == nil {
+				err = s.syncSalesScope(c, tx, "", b.Active)
+			}
 		case "reconcile":
 			if b.RouterTokens < 0 || b.RouterTokens > 9000000000000000 || b.Amount < 0 || b.Amount > 9000000000000000 || len(b.Reason) > 500 {
 				return invalid

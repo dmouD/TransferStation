@@ -7,6 +7,7 @@ async function pricingPage(
   currency: "CNY" | "USD",
   managed: boolean,
   applicationID: number | null = 123,
+  channelActive?: boolean,
 ) {
   const posts: { path: string; body: Record<string, unknown> }[] = [];
   const price = {
@@ -30,6 +31,7 @@ async function pricingPage(
     "/api/me": { user: { admin: true, email: "admin@example.test" } },
     "/api/admin/data/prices": { items: [price], more: false },
     "/api/admin/market": {
+      channel_active: channelActive,
       configured: ["north"],
       providers: [
         {
@@ -157,6 +159,46 @@ test("切回原币种不恢复原价，零汇率和纯空白采购价均不能�
   expect(posts).toEqual([]);
 });
 
+test("采购版本冲突后重读目录，保留金额草稿且旧版本无法再次确认", async ({
+  page,
+}) => {
+  await pricingPage(page, "CNY", true);
+  let reads = 0,
+    writes = 0;
+  await page.route("**/api/admin/market", (route) => {
+    reads++;
+    return route.fallback();
+  });
+  await page.route("**/api/admin/offer", (route) => {
+    writes++;
+    expect(route.request().postDataJSON()).toMatchObject({
+      id: 19,
+      application_id: 123,
+      buyinput: 410001,
+    });
+    return route.fulfill({
+      status: 409,
+      json: { error: { message: "当前报价已发生变化" } },
+    });
+  });
+  await page.goto("/app/#admin/providers");
+  await page.getByRole("button", { name: "采购与销售" }).click();
+  const dialog = page.getByRole("dialog");
+  const cost = dialog.locator("#buyinput");
+  await cost.fill("0.410001");
+  const submit = dialog.locator("button[type=submit]");
+  await submit.click();
+  await expect(dialog).toContainText("重新打开");
+  await expect.poll(() => reads).toBe(2);
+  await expect(cost).toHaveValue("0.410001");
+  await expect(submit).toBeDisabled();
+  await dialog
+    .locator("form")
+    .evaluate((form: HTMLFormElement) => form.requestSubmit());
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  expect(writes).toBe(1);
+});
+
 test("已绑定商家缺少当前资格编号时禁用采购编辑", async ({ page }) => {
   // 模拟旧目录仅返回绑定状态。运营不能退回代运营模式或自行补猜编号。
   const posts = await pricingPage(page, "CNY", true, null);
@@ -164,4 +206,20 @@ test("已绑定商家缺少当前资格编号时禁用采购编辑", async ({ pa
   await expect(page.getByRole("button", { name: "采购与销售" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "更新报价" })).toHaveCount(0);
   expect(posts).toEqual([]);
+});
+
+test("暂停期间仍可录入代运营报价，明确提示恢复可售后才比较和提醒", async ({
+  page,
+}) => {
+  const posts = await pricingPage(page, "CNY", false, null, false);
+  await page.goto("/app/#admin/providers");
+  const warning = page.getByRole("alert").filter({ hasText: "全局通道已暂停" });
+  await expect(warning).toContainText("恢复可售");
+  await expect(warning).toContainText("上次实际可售");
+  await expect(warning).toContainText("同一版本");
+  await page.getByRole("button", { name: "更新报价" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator("button[type=submit]").click();
+  await expect(dialog).toHaveCount(0);
+  expect(posts.map((post) => post.path)).toEqual(["/api/admin/offer"]);
 });

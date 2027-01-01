@@ -30,8 +30,8 @@ func validatePriceVersion(b adminInput) error {
 	return nil
 }
 
-// publishPriceVersion 需要调用方已经锁定型号并校验授权。写版本与产生站内提醒同事务提交，
-// 失败会一起回滚。这里只写本地数据，定时任务在提交后再处理邮件，绝不在价格锁内等待网络。
+// publishPriceVersion 需要调用方已经锁定型号并校验授权。版本、首售状态与提醒事件同事务提交，
+// 失败会一起回滚。写入每个收件箱和发送邮件都在提交后进行，绝不在价格锁内等待网络。
 func (s *Server) publishPriceVersion(ctx context.Context, tx pgx.Tx, b adminInput) (int, error) {
 	if err := validatePriceVersion(b); err != nil {
 		return 0, err
@@ -41,7 +41,10 @@ func (s *Server) publishPriceVersion(ctx context.Context, tx pgx.Tx, b adminInpu
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NULLIF($13::text,''),$14,clock_timestamp()) RETURNING id`,
 		b.Model, b.Input, b.Cached, b.Output, b.BuyInput, b.BuyCached, b.BuyOutput, b.Currency, b.FX, b.ContextLimit, b.OutputLimit, b.Compact, b.Provider, b.Provider == "" || b.Active).Scan(&version)
 	if err == nil && b.Provider != "" && b.Active {
-		err = s.recordPriceAlert(ctx, tx, version)
+		if _, err = tx.Exec(ctx, "INSERT INTO price_activations(price_id) VALUES($1)", version); err != nil {
+			return 0, err
+		}
+		err = s.activateOffers(ctx, tx, b.Provider, b.Model, version)
 	}
 	return version, err
 }
@@ -92,12 +95,24 @@ func (s *Server) setAdminPrice(ctx context.Context, tx pgx.Tx, actor int, b admi
 			}
 		}
 	}
+	// 代运营和标准版本也要在型号、商家行锁之后，与通道开关、授权池重配串行。
+	// 允许维护中录入代运营报价，只有重新可售后才会首次比较。下架永远不产生提醒。
+	if _, err := tx.Exec(ctx, "SELECT FROM channels WHERE id='router' FOR SHARE"); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(710824)"); err != nil {
+		return "", err
+	}
 	version, err := s.publishPriceVersion(ctx, tx, b)
 	if err != nil {
 		return "", err
 	}
 	if b.Provider != "" {
 		target = fmt.Sprintf("%s/%s offered=%t v%d", b.Provider, b.Model, b.Active, version)
+	} else if b.Active {
+		if err = s.restoreOffers(ctx, tx, "", b.Model); err != nil {
+			return "", err
+		}
 	}
 	err = invalidateProposals(ctx, tx, actor, b.Provider, b.Model, 0, "运营已更新平台或商家价格版本，请重新预览")
 	return target, err

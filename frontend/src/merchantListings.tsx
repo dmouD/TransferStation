@@ -19,7 +19,7 @@ import {
   Search,
   Tags,
 } from "lucide-react";
-import { decimal, micros, money, timedApi } from "./api";
+import { decimal, micros, money, recordPagination, timedApi } from "./api";
 import "./merchantListings.css";
 
 // 单价为人民币微元 / 百万 Token。每次预览与提交一起携带平台价和商家价版本。
@@ -93,6 +93,8 @@ interface MerchantData {
   provider: string;
   name: string;
   active: boolean;
+  // 全局通道独立于商家开关。旧接口没有该字段时仍由服务端在提交时判定。
+  channel_active?: boolean;
   models: Model[];
   offers: Offer[];
   pending: Proposal[];
@@ -102,6 +104,7 @@ interface MerchantData {
 interface ReviewData {
   items: Proposal[];
   more: boolean;
+  channel_active?: boolean;
 }
 interface Props {
   admin: boolean;
@@ -269,10 +272,12 @@ function ProposalList({
   items,
   admin,
   choose,
+  paused = false,
 }: {
   items: Proposal[];
   admin: boolean;
   choose: Choose;
+  paused?: boolean;
 }) {
   return (
     <div className="listingGrid">
@@ -296,6 +301,7 @@ function ProposalList({
                   <Button
                     key={mode}
                     type={mode === "approve" ? "primary" : "default"}
+                    disabled={paused && mode === "approve"}
                     onClick={() => choose({ mode, proposal: p })}
                   >
                     {decisions[mode]}
@@ -324,6 +330,7 @@ function CurrentOffers({
 }) {
   const models = new Map(data.models.map((m) => [m.model, m]));
   const waiting = new Set(data.pending.map((p) => p.model));
+  const paused = data.channel_active === false;
   const current = new Set(data.offers.map((o) => o.model));
   const creatable = data.models.some(
     (m) => m.available && !current.has(m.model) && !waiting.has(m.model),
@@ -338,15 +345,17 @@ function CurrentOffers({
           <h3>
             当前报价 <small>{data.offers.length}</small>
           </h3>
-          <p>
-            仅降价时立即生效。任一项涨价延后 3 小时，涨幅超过 25%
-            或从零涨价时须先审核。首次及重新上架均须审核。
-          </p>
+          {!paused && (
+            <p>
+              仅降价时立即生效。任一项涨价延后 3 小时，涨幅超过 25%
+              或从零涨价时须先审核。首次及重新上架均须审核。
+            </p>
+          )}
         </div>
         <Button
           type="primary"
           icon={<Plus size={16} />}
-          disabled={!data.active || !creatable}
+          disabled={paused || !data.active || !creatable}
           onClick={() => choose({ mode: "price", data })}
         >
           上架模型
@@ -371,6 +380,7 @@ function CurrentOffers({
         <div className="listingOffers">
           {offers.map((offer) => {
             const processing = waiting.has(offer.model);
+            const available = !paused && offer.available;
             return (
               <article key={offer.id} aria-label={offer.model + " 当前报价"}>
                 <div className="listingIdentity">
@@ -378,17 +388,15 @@ function CurrentOffers({
                   <div className="listingMeta">
                     <span
                       className="listingBadge"
-                      data-state={
-                        offer.offered && offer.available ? "published" : ""
-                      }
+                      data-state={offer.offered && available ? "published" : ""}
                     >
                       {offer.relist_required
-                        ? offer.available
+                        ? available
                           ? "在售 · 调价需重新上架"
                           : "需重新上架"
                         : !offer.offered
                           ? "已下架"
-                          : offer.available
+                          : available
                             ? "在售"
                             : "暂不可用"}
                     </span>
@@ -414,7 +422,9 @@ function CurrentOffers({
                       )}
                       <Button
                         disabled={
-                          !data.active || !models.get(offer.model)?.available
+                          paused ||
+                          !data.active ||
+                          !models.get(offer.model)?.available
                         }
                         onClick={() => choose({ mode: "price", data, offer })}
                       >
@@ -433,9 +443,11 @@ function CurrentOffers({
         <p className="listingEmpty">
           {search
             ? "未找到匹配的报价"
-            : creatable
-              ? "暂无报价，选择可上架的型号后填写零售价。"
-              : "暂无可上架的新型号"}
+            : paused || !data.active
+              ? "暂无报价"
+              : creatable
+                ? "暂无报价，选择可上架的型号后填写零售价。"
+                : "暂无可上架的新型号"}
         </p>
       )}
     </>
@@ -877,9 +889,18 @@ function ListingDialog({
     } catch (error) {
       if (controller.signal.aborted) return;
       const status = (error as { status?: number }).status;
-      if (status === 409 || status === 403 || status === 404) {
+      // 429 在写入事务前返回。保留输入或只读预览，等待用户自行重试，不能自动重放提交。
+      if (status === 429) {
+        setProblem("操作过于频繁，当前内容已保留，请稍后手动重试。");
+      } else if (status === 409 || status === 403 || status === 404) {
         setBlocked(true);
-        setProblem("报价、权限或申请状态已变化，请刷新后重新核对。");
+        setProblem(
+          status === 409 &&
+            error instanceof Error &&
+            error.message.startsWith("全局通道已暂停")
+            ? "全局通道已暂停，已有提案和排期会保留。请刷新核对，恢复后再操作。"
+            : "报价、权限或申请状态已变化，请刷新后重新核对。",
+        );
       } else if (!sent || status === 400 || status === 422)
         setProblem((error as Error).message);
       else if (reading) setProblem("暂时无法预览，请稍后重试。尚未提交报价。");
@@ -984,33 +1005,47 @@ function ListingDialog({
   );
 }
 
-/** 下一页以服务端 more 为准。处理申请后重新读第一页，避免跨页遗漏。 */
+/** 服务端 more 表示仍有记录，超过查看范围后不能继续翻页。处理申请后重新读第一页。 */
 function Pager({
   page,
   more,
+  allStatuses,
   move,
 }: {
   page: number;
   more: boolean;
+  allStatuses: boolean;
   move: (page: number) => void;
 }) {
   if (!more && page === 1) return null;
+  const paging = recordPagination(
+    page,
+    more,
+    allStatuses ? "status" : undefined,
+  );
   return (
-    <div className="listingActions listingPager">
-      <Button
-        aria-label="上一页"
-        icon={<ChevronLeft size={16} />}
-        disabled={page === 1}
-        onClick={() => move(page - 1)}
-      />
-      <span>第 {page} 页</span>
-      <Button
-        aria-label="下一页"
-        icon={<ChevronRight size={16} />}
-        disabled={!more}
-        onClick={() => move(page + 1)}
-      />
-    </div>
+    <>
+      <div className="listingActions listingPager">
+        <Button
+          aria-label="上一页"
+          icon={<ChevronLeft size={16} />}
+          disabled={page === 1}
+          onClick={() => move(page - 1)}
+        />
+        <span>第 {page} 页</span>
+        <Button
+          aria-label="下一页"
+          icon={<ChevronRight size={16} />}
+          disabled={!paging.canAdvance}
+          onClick={() => move(page + 1)}
+        />
+      </div>
+      {paging.notice && (
+        <p role="status" className="listingReason">
+          {paging.notice}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -1097,6 +1132,7 @@ function ListingBoard({ admin, provider, applicationId }: Props) {
     <Pager
       page={page}
       more={data.more}
+      allStatuses={admin && status === "all"}
       move={(next) => {
         refresh();
         move(next);
@@ -1151,6 +1187,14 @@ function ListingBoard({ admin, provider, applicationId }: Props) {
           {notice}
         </p>
       )}
+      {data?.channel_active === false && (
+        <p role="status" className="listingReason">
+          全局通道已暂停，待审核提案和已审核排期保留。恢复后按原定时间重新核对，已到期且符合条件的报价会发布。
+          {admin
+            ? "暂停期间不能通过审核，仍可驳回申请或取消排期。"
+            : "暂停期间不能上架或调价，仍可撤回和下架。下架前请先撤回同型号的待审或已排期申请。"}
+        </p>
+      )}
       {!ready ? (
         <p role="status" className="listingEmpty">
           正在读取报价…
@@ -1163,7 +1207,12 @@ function ListingBoard({ admin, provider, applicationId }: Props) {
       ) : "items" in data ? (
         <>
           {data.items.length ? (
-            <ProposalList items={data.items} admin choose={choose} />
+            <ProposalList
+              items={data.items}
+              admin
+              choose={choose}
+              paused={data.channel_active === false}
+            />
           ) : (
             <p className="listingEmpty">此状态下暂无申请</p>
           )}

@@ -13,10 +13,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// TestUpgradeKeyModels 覆盖空库、002、003、商家比价的 004、独立调度的 006、多协议 007 和商家自助的 010。重启不能重置
+// TestUpgradeKeyModels 覆盖空库、002、003、商家比价的 004、独立调度的 006、多协议 007、商家自助的 010 和 011。重启不能重置
 // 旧密钥权限、在途冻结与前序响应归属，也不能把授权自动导入独立线路表。
 func TestUpgradeKeyModels(t *testing.T) {
-	for _, version := range []string{"empty", "002", "003", "004", "006", "007", "010"} {
+	for _, version := range []string{"empty", "002", "003", "004", "006", "007", "010", "011"} {
 		t.Run(version, func(t *testing.T) { upgradeExisting(t, version) })
 	}
 }
@@ -69,10 +69,15 @@ func upgradeExisting(t *testing.T, version string) {
 			t.Fatal(err)
 		}
 		check("全部迁移各执行一次", "SELECT array_agg(version ORDER BY version)=$1 FROM schema_migrations", versions)
-		check("既有主体不被自动认领，无提案、采购草稿或提醒设置", `SELECT
+		check("既有主体不被自动认领，无提案或采购草稿", `SELECT
  NOT EXISTS(SELECT FROM merchant_applications) AND NOT EXISTS(SELECT FROM merchant_proposals)
- AND NOT EXISTS(SELECT FROM merchant_procurement) AND NOT EXISTS(SELECT FROM price_alert_settings)
- AND NOT EXISTS(SELECT FROM price_alert_events) AND NOT EXISTS(SELECT FROM price_alert_inbox)`)
+ AND NOT EXISTS(SELECT FROM merchant_procurement)`)
+		previous := 0
+		if version == "011" {
+			previous = 1
+		}
+		check("提醒数据不增加也不丢失", `SELECT (SELECT count(*) FROM price_alert_settings)=$1
+ AND (SELECT count(*) FROM price_alert_events)=$1 AND (SELECT count(*) FROM price_alert_inbox)=$1`, previous)
 		if version != "empty" && version >= "006" {
 			check("模拟密文不变，历史线路与请求保持原协议", `SELECT
  (SELECT count(*)=1 FROM upstream_routes) AND EXISTS(SELECT FROM upstream_routes
@@ -112,6 +117,9 @@ func upgradeExisting(t *testing.T, version string) {
 	}
 	if version >= "010" {
 		before = append(before, "008_merchant_access.sql", "009_merchant_listings.sql", "010_price_alerts.sql")
+	}
+	if version >= "011" {
+		before = append(before, "011_request_limited.sql")
 	}
 	for _, v := range before {
 		data, err := files.ReadFile(v)
@@ -173,6 +181,12 @@ func upgradeExisting(t *testing.T, version string) {
  UPDATE billing_reservations SET output_limit=100 WHERE request_id='inflight'`)
 	}
 	inflightState := "pending"
+	if version == "011" {
+		// 旧收件已读且发过一次邮件。已有收件资格应延续，不能重置冷却或重新扇出。
+		exec(`INSERT INTO price_alert_settings(uid,enabled,email,revision,mail_after) VALUES (1,true,true,4,now()+interval '10 minutes');
+ INSERT INTO price_alert_events(price_id,name,reserve,previous) VALUES (2,'北方',75,100);
+ INSERT INTO price_alert_inbox(uid,price_id,mail_revision,attempts,read_at) VALUES (1,2,4,1,now())`)
+	}
 	if version == "010" {
 		// 旧版缺少明确的截断证据。迁移不能重分类历史 502，待核资金也不能被释放。
 		inflightState = "review"
@@ -183,6 +197,14 @@ func upgradeExisting(t *testing.T, version string) {
 	for pass := range 2 {
 		migrate()
 		check("未从旧状态码推断截断", "SELECT NOT EXISTS(SELECT FROM requests WHERE limited IS DISTINCT FROM false)")
+		if version == "011" {
+			check("旧收件、有效资格与实际在售证据保持原状", `SELECT
+ (SELECT count(*)=1 AND bool_and(first_live_at IS NOT NULL AND price_id=2) FROM price_activations)
+ AND (SELECT count(*)=1 AND bool_and(uid=1 AND end_rev IS NULL AND mail_revision=4) FROM price_alert_windows)
+ AND (SELECT mail_after>now() FROM price_alert_settings WHERE uid=1)
+ AND (SELECT attempts=1 AND read_at IS NOT NULL AND next_attempt IS NULL FROM price_alert_inbox WHERE uid=1 AND price_id=2)
+ AND (SELECT audience_rev IS NULL FROM price_alert_events WHERE price_id=2)`)
+		}
 		if version == "010" {
 			check("旧版异常仍保留待核及原状态", "SELECT status=502 AND state='review' FROM requests WHERE id='inflight'")
 		}

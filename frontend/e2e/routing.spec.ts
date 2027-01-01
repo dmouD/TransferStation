@@ -292,7 +292,7 @@ test("预检故障默认不切，显式开启后显示跳过原因，改变策�
   expect(paid).toBe(0);
 });
 
-test("密钥修订保留旧限制，清空不能变不限，编辑冲突后保留草稿，可改回标准价", async ({
+test("密钥修订保留旧限制，冲突时保留草稿并刷新，重新核对后才能提交", async ({
   page,
 }) => {
   const calls: unknown[] = [];
@@ -309,14 +309,14 @@ test("密钥修订保留旧限制，清空不能变不限，编辑冲突后保�
           {
             id: 33,
             market: true,
-            name: "应用甲",
+            name: calls.length ? "已更新的应用甲" : "应用甲",
             active: true,
             allowed_models: [],
             quota: 123,
             spent: 0,
             held: 0,
             routing,
-            routing_revision: 7,
+            routing_revision: calls.length ? 8 : 7,
           },
         ],
         more: false,
@@ -360,6 +360,10 @@ test("密钥修订保留旧限制，清空不能变不限，编辑冲突后保�
   await submit.click();
   await expect(page.getByText("路由版本已变更，请刷新")).toBeVisible();
   await expect(amount).toHaveValue("0.080001");
+  await expect(page.locator("tbody")).toContainText("已更新的应用甲");
+  await expect(modal).toContainText("重新打开");
+  await expect(submit).toBeDisabled();
+  await amount.press("Enter");
   expect(calls).toEqual([
     {
       id: 33,
@@ -386,7 +390,10 @@ test("密钥修订保留旧限制，清空不能变不限，编辑冲突后保�
       },
     },
   ]);
-  // 模拟另一标签页已经修订策略。只切换计费方式时不能用本页的旧数据覆盖服务器设置。
+  // 页面只刷新底层列表，不把新版本静默塞回旧草稿。重新打开时才使用其他标签页的新版本。
+  await modal.getByRole("button", { name: "取消", exact: true }).click();
+  await page.getByRole("button", { name: "模型权限" }).click();
+  await expect(modal).toContainText("已更新的应用甲");
   await modal.getByRole("radio", { name: "平台标准价" }).click();
   await submit.click();
   await expect(modal).toHaveCount(0);
@@ -394,7 +401,7 @@ test("密钥修订保留旧限制，清空不能变不限，编辑冲突后保�
     id: 33,
     models: [],
     market: false,
-    routing_revision: 7,
+    routing_revision: 8,
   });
 });
 
@@ -504,6 +511,8 @@ test("试调和报价详情显示请求发生时的原因，不向客户展示�
   await page.getByLabel("输入内容").fill("test");
   await page.getByRole("switch", { name: "流式响应" }).click();
   await page.getByRole("button", { name: "发送并计费" }).click();
+  // 清空试调密钥时同时清除对应的计费提示，已提交请求仍展示服务端返回的策略。
+  await expect(page.locator(".trialForm .note")).not.toContainText("质量优先");
   await expect(page.locator(".trialResult")).toContainText(
     "质量优先 · 续聊沿用原商家和原线路",
   );

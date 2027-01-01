@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
@@ -40,19 +39,10 @@ func listingDetails(ctx context.Context, tx pgx.Tx, id int) (map[string]any, err
 	return pgx.CollectExactlyOneRow(rows, pgx.RowToMap)
 }
 
-// listingOffset 每页 50 个版本，额外一行仅用于判断是否还有下一页。
-func listingOffset(c *gin.Context) (int, error) {
-	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
-	if err != nil || page < 1 || page > 1000000 {
-		return 0, fail(400, "请检查页码")
-	}
-	return (page - 1) * 50, nil
-}
-
 // merchantListings 读取当前获批主体的全部本地规格、已生效及下架报价、在途提案和历史分页。
 // 同一快照避免排期切换的瞬间出现新版本与待发布版本重叠。没有上游探测、解密或扣费。
 func (s *Server) merchantListings(c *gin.Context) error {
-	offset, err := listingOffset(c)
+	offset, err := tableOffset(c, 50)
 	if err != nil {
 		return err
 	}
@@ -61,10 +51,10 @@ func (s *Server) merchantListings(c *gin.Context) error {
 	err = pgx.BeginTxFunc(ctx, s.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var owner listingOwner
 		var name string
-		var active bool
-		err := tx.QueryRow(ctx, `SELECT a.id,a.provider,v.name,v.active FROM merchant_applications a JOIN providers v ON v.id=a.provider
+		var active, channelActive bool
+		err := tx.QueryRow(ctx, `SELECT a.id,a.provider,v.name,v.active,(SELECT active FROM channels WHERE id='router') FROM merchant_applications a JOIN providers v ON v.id=a.provider
    JOIN users u ON a.uid=u.id WHERE a.uid=$1 AND a.status='approved' AND NOT u.admin AND NOT u.banned`, c.GetInt("uid")).
-			Scan(&owner.ID, &owner.Provider, &name, &active)
+			Scan(&owner.ID, &owner.Provider, &name, &active, &channelActive)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fail(403, "商家资格尚未生效或已撤销")
 		}
@@ -95,7 +85,7 @@ func (s *Server) merchantListings(c *gin.Context) error {
 		if err != nil {
 			return err
 		}
-		result = gin.H{"provider": owner.Provider, "name": name, "application_id": owner.ID, "active": active, "models": models,
+		result = gin.H{"provider": owner.Provider, "name": name, "application_id": owner.ID, "active": active, "channel_active": channelActive, "models": models,
 			"offers": offers, "pending": pending, "history": history[:min(len(history), 50)], "more": len(history) > 50}
 		return nil
 	})
@@ -112,7 +102,7 @@ func (s *Server) adminListings(c *gin.Context) error {
 	if !slices.Contains([]string{"pending", "scheduled", "published", "rejected", "withdrawn", "cancelled", "stale", "all"}, status) {
 		return fail(400, "请检查审核状态")
 	}
-	offset, err := listingOffset(c)
+	offset, err := tableOffset(c, 50)
 	if err != nil {
 		return err
 	}
@@ -120,6 +110,17 @@ func (s *Server) adminListings(c *gin.Context) error {
 	if err != nil {
 		return err
 	}
-	c.JSON(200, gin.H{"items": rows[:min(len(rows), 50)], "more": len(rows) > 50})
+	return s.withChannelStatus(c, gin.H{"items": rows[:min(len(rows), 50)], "more": len(rows) > 50})
+}
+
+// withChannelStatus 管理列表为空也要展示当前维护状态。提交不能信任这个只读提示，
+// 审核和调度必须在各自事务内再次核验通道。
+func (s *Server) withChannelStatus(c *gin.Context, result gin.H) error {
+	var active bool
+	if err := s.db.QueryRow(c.Request.Context(), "SELECT active FROM channels WHERE id='router'").Scan(&active); err != nil {
+		return err
+	}
+	result["channel_active"] = active
+	c.JSON(200, result)
 	return nil
 }

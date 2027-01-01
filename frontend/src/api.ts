@@ -1,9 +1,32 @@
 /** 控制台共享接口与金额转换。只依赖同源 Cookie，浏览器存储中不保留客户密钥和登录态。 */
 export type Row = Record<string, string | number | boolean | string[] | null>;
-/** 后台表格每页最多 50 行，more 表示是否还有下一页。 */
+/** 后台表格每页最多 50 行，more 表示还有记录，不保证能继续翻页。 */
 export interface Page {
   items: Row[];
   more: boolean;
+}
+/** 通用表格、报价和入驻审核共用 1000 页的上限。不同页面可用的筛选条件不同，
+ * 已按单一状态筛选或没有搜索入口的列表只说明查看范围，不引导用户执行不存在的操作。
+ */
+export function recordPagination(
+  page: number,
+  more = false,
+  narrowBy?: "search" | "status",
+) {
+  const limit = 1000;
+  const hint =
+    narrowBy === "search"
+      ? "请缩小搜索范围后重试。"
+      : narrowBy === "status"
+        ? "可按报价状态筛选。"
+        : "";
+  return {
+    canAdvance: more && page < limit,
+    notice:
+      more && page >= limit
+        ? `还有更多记录，本次查询最多可查看前 ${limit} 页。` + hint
+        : "",
+  };
 }
 /** 公开目录不含采购成本或上游凭据。 */
 export interface PublicInfo {
