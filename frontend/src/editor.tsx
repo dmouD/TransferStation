@@ -1,5 +1,5 @@
 /** 业务表单使用字段清单，避免把管理视图里只读的成本、用户身份或历史状态原样提交给后端。 */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   App,
   Button,
@@ -13,19 +13,32 @@ import {
 } from "antd";
 import { api, decimal, micros, type Row } from "./api";
 import { CopyButton } from "./common";
+import { newPasswordRules } from "./password";
 import { defaultRouting, draftRouting, validateRouting } from "./routing";
 import { RoutingEditor } from "./routingEditor";
 
 import type { Action } from "./forms";
 
-/** 一次性凭证不写入 URL 或 Web Storage。关闭时主动清除父组件中的明文。 */
-function Secret({ value, clear }: { value: string; clear: () => void }) {
+/** 一次性凭证只保存在当前工作区的内存中。复制可能失败，必须由用户主动确认后才清除。
+ * 禁止遮罩、Esc 和右上角关闭，保留只读文本框、复制和键盘可操作的保存确认。
+ */
+function Secret({
+  value,
+  codes,
+  clear,
+}: {
+  value: string;
+  codes: boolean;
+  clear: () => void;
+}) {
   return (
     <Modal
       className="editorDialog"
       transitionName=""
       open={!!value}
-      onCancel={clear}
+      mask={{ closable: false }}
+      keyboard={false}
+      closable={false}
       title="请立即保存"
       destroyOnHidden
       footer={
@@ -34,13 +47,19 @@ function Secret({ value, clear }: { value: string; clear: () => void }) {
         </Button>
       }
     >
-      <p>以下内容仅展示一次。关闭后无法再次查看，请妥善保管。</p>
+      <p>以下内容仅展示一次。请在确认、刷新或离开页面前妥善保存。</p>
       <Input.TextArea
         readOnly
+        aria-label={codes ? "本批兑换码" : "新建 API 密钥"}
         autoSize={{ minRows: 2, maxRows: 10 }}
         value={value}
       />
       <CopyButton text={value} />
+      <p className="note">
+        {codes
+          ? "若有遗失，请按收款凭证核对兑换记录并作废遗失的未兑换码，不要重复确认收款。"
+          : "若密钥遗失，请在 API 密钥页停用旧密钥，再创建新密钥。"}
+      </p>
     </Modal>
   );
 }
@@ -59,6 +78,8 @@ export function Editor({
 }) {
   const [busy, setBusy] = useState(false),
     [secret, setSecret] = useState("");
+  // 表单完成校验后可能在同一次渲染前再次提交。成功后保持锁定直到关闭，避免重复发码或建钥。
+  const submitting = useRef(false);
   const { message } = App.useApp();
   const [editor] = Form.useForm<Row>();
   const pricing =
@@ -94,7 +115,8 @@ export function Editor({
     else if (kind === "bool") values[name] = false;
   }
   const submit = async (form: Row) => {
-    if (busy) return;
+    if (submitting.current) return;
+    submitting.current = true;
     setBusy(true);
     try {
       const body: Record<string, unknown> = { ...action.extra };
@@ -162,6 +184,7 @@ export function Editor({
       }
       refresh();
     } catch (e) {
+      submitting.current = false;
       message.error((e as Error).message);
     } finally {
       setBusy(false);
@@ -171,6 +194,7 @@ export function Editor({
     return (
       <Secret
         value={secret}
+        codes={action.path === "admin/issue"}
         clear={() => {
           setSecret("");
           close();
@@ -208,20 +232,28 @@ export function Editor({
                 : undefined
             }
             valuePropName={kind === "bool" ? "checked" : "value"}
-            rules={[
-              {
-                required: kind !== "bool" && !optional,
-                ...(pricing && kind === "money" && { whitespace: true }),
-                message: "请填写" + label,
-              },
-            ]}
+            rules={
+              action.path === "account/password" && name === "password"
+                ? newPasswordRules
+                : [
+                    {
+                      required: kind !== "bool" && !optional,
+                      ...(pricing && kind === "money" && { whitespace: true }),
+                      message: "请填写" + label,
+                    },
+                  ]
+            }
           >
             {kind === "int" ? (
               <InputNumber min={0} precision={0} style={{ width: "100%" }} />
             ) : kind === "bool" ? (
               <Switch />
             ) : kind === "password" ? (
-              <Input.Password />
+              <Input.Password
+                autoComplete={
+                  name === "old" ? "current-password" : "new-password"
+                }
+              />
             ) : kind === "long" ? (
               <Input.TextArea rows={3} />
             ) : Array.isArray(kind) ? (

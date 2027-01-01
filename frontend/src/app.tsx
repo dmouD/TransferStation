@@ -697,7 +697,11 @@ function Dashboard({
                       description: "保存后需要重新登录。",
                       fields: [
                         ["old", "当前密码", "password"],
-                        ["password", "新密码（至少 10 字节）", "password"],
+                        [
+                          "password",
+                          "新密码（10 至 72 字节，按 UTF-8 计算）",
+                          "password",
+                        ],
                       ],
                     })
                   }
