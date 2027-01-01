@@ -13,7 +13,7 @@ TransferStation 是面向 Codex、Claude Code、OpenCode 和兼容 SDK 的商业
 客户在「商家市场」订阅商家，用「API 密钥 → 模型权限」选择价格优先、指定顺序或质量优先，按模型限定商家和单价，设置每次预留上限。目录预检可以切换同一商家的备线，跨商家跳过故障需明确开启。网关只发起一次推理，按冻结时的报价版本和实际用量结算。
 
 - [第五阶段对照和待办](docs/功能对照.md) · [架构、选路与源码](docs/仓库架构.md) · [计费与接口](docs/计费与接口.md)
-- [独立部署与接管](docs/运维手册.md) · [升级至 010、后续更新与恢复](docs/更新指南.md)
+- [独立部署与接管](docs/运维手册.md) · [升级至 011、后续更新与恢复](docs/更新指南.md)
 - [上游调度预览](docs/上游调度预览.png) · [客户路由策略预览](docs/路由策略预览.png)
 
 ```mermaid
@@ -65,7 +65,9 @@ tests/integration.sh demo
 
 ## 正式配置
 
-数据库按顺序升级至 010，前后端与后台任务一起切换。旧商家继续由运营管理，原账号没有新增权限。独立模式需要在所有 API 实例设置单独生成的 `UPSTREAM_MASTER_KEY`（64 位十六进制）和 `UPSTREAM_ALLOWED_ORIGINS`（HTTPS 源的 JSON 数组）。先在后台建立 `station` 标准池，再配置商家池。上游密钥在服务端加密保存，主密钥与数据库备份分开保管。仅用兼容模式可保留原 `ROUTER_URL`、`ROUTER_KEY` 和可选的 `ROUTER_PROVIDER_KEYS`。不要把真实凭据写入仓库。
+数据库按顺序升级至 011，前后端与后台任务一起切换。新请求单列截断，按可信用量计费。成本对账把退款计入原请求日，钱包保留实际退款时间。升级前按[运维手册](docs/运维手册.md#首次核验与轮换)配置备份专用 `GNUPGHOME` 并核对、授权两个接收者，样例见 [backup.env.example](deploy/backup.env.example)。
+
+旧商家继续由运营管理，原账号没有新增权限。独立模式需要在所有 API 实例设置单独生成的 `UPSTREAM_MASTER_KEY`（64 位十六进制）和 `UPSTREAM_ALLOWED_ORIGINS`（HTTPS 源的 JSON 数组）。先在后台建立 `station` 标准池，再配置商家池。上游密钥在服务端加密保存，主密钥与数据库备份分开保管。仅用兼容模式可保留原 `ROUTER_URL`、`ROUTER_KEY` 和可选的 `ROUTER_PROVIDER_KEYS`。不要把真实凭据写入仓库。
 
 ## 客户端接口
 
@@ -91,12 +93,13 @@ tests/integration.sh go
 tests/integration.sh browser
 tests/integration.sh soak
 TS_ROUTE_SOAK=1 tests/integration.sh soak
+bash tests/backup.sh
 deploy/build.sh
 tests/deployment.sh
 ```
 
 - 普通 Go 测试只执行不依赖服务的用例。集成脚本自动创建隔离容器，go 模式开启竞态检查，browser 模式使用 Google Chrome 验证生产构建，使用真实客户与运营会话跑入驻、降价提醒、涨价审核和撤回。soak 模式使用十路并发持续 30 分钟，设置 `TS_ROUTE_SOAK=1` 可验证双商家四条独立线路的 3∶1 加权分流和逐笔核账。可用 `TS_SOAK=10s` 做短测。
-- 部署演练额外需要 Docker Compose v2、Nginx、GnuPG 和 rsync，使用本机临时接收者、独立项目和高端口，验证备份解密、PostgreSQL 还原、可选的模拟 RouterAPI SQLite 和纯独立模式密钥包。
+- `bash tests/backup.sh` 使用真实 GnuPG 和本地导出、传输替身检查公钥授权及恢复隔离。部署演练额外需要 Docker Compose、Nginx 和 rsync，使用本机临时接收者、独立项目和高端口，两种模式分别解密、还原到 PostgreSQL 新库并核账，兼容模式还验证模拟 RouterAPI SQLite。
 - 开发服务器可在 frontend 内运行 `npm run dev`，默认回环端口 5321，代理至本机 8210。自行运行 Go 服务时需要独立的 DATABASE_URL、REDIS_URL 和后文配置。不要把本地邮件模式发布到外网。
 
 ## 运维资料
