@@ -20,12 +20,13 @@ func relay(c *gin.Context, res *http.Response, o *outcome, route upstreamRoute, 
 	reply := plan.request.Reply(route.Protocol, model, id)
 	secret := []byte(route.Key)
 	accepted := func() {
-		if reply.Done && !reply.Limited {
+		// Done 只证明协议正常结束。截断也能交付 200，是否按实结算仍取决于独立的用量校验。
+		if reply.Done {
 			o.status = 200
+			o.limited = reply.Limited
 		}
 		if u := reply.Usage; u != nil {
 			o.meter = &usage{u.Input, u.Cached, u.Output}
-			o.limited = reply.Limited
 		}
 	}
 	if plan.request.Stream {

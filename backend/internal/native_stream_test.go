@@ -135,11 +135,11 @@ func TestNativeLimited(t *testing.T) {
 	for _, reason := range []string{"max_output_tokens", "content_filter"} {
 		raw := `data: {"type":"response.incomplete","response":{"status":"incomplete","id":"r","incomplete_details":{"reason":"` + reason + `"},"usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}}` + "\n\n"
 		o, _ := nativeRecorder(t, strings.NewReader(raw), "")
-		if !o.limited || o.response != "" || o.signal() != nil || o.meter == nil || *o.meter != (usage{5, 0, 2}) {
+		if o.status != 200 || !o.limited || o.response != "" || o.signal() != nil || o.meter == nil || *o.meter != (usage{5, 0, 2}) {
 			t.Errorf("%s 真实截断未按实记录或误计故障", reason)
 		}
 		bad, _ := nativeRecorder(t, strings.NewReader(strings.Replace(raw, `"total_tokens":7`, `"total_tokens":8`, 1)), "")
-		if ok := bad.signal(); bad.limited || bad.meter != nil || ok == nil || *ok {
+		if ok := bad.signal(); bad.status != 200 || !bad.limited || bad.meter != nil || ok == nil || *ok {
 			t.Errorf("%s 不可信计量掩盖了线路故障", reason)
 		}
 	}

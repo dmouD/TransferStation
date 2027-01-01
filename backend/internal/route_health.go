@@ -44,9 +44,10 @@ func (s *Server) healthSignal(r upstreamRoute, catalog, success bool) {
 }
 
 // signal 仅以真实请求结果写入技术信号。人工核对和超时回收没有 HTTP 状态，保持原信号。
-// HTTP 200 建流后断开或没有可用量不算成功；取消、内容参数错误与待确认冲突不惩罚线路。
+// HTTP 200 建流后断开或没有可用量不算成功。只有计量可信的截断才保持中性，
+// 取消、内容参数错误与待确认冲突不惩罚线路。
 func (o outcome) signal() *bool {
-	if o.limited {
+	if o.limited && o.meter != nil {
 		return nil
 	}
 	success := false

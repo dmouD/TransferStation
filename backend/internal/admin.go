@@ -20,7 +20,7 @@ var customerQueries = map[string]string{
 	"ledger": "SELECT id,kind,amount,balance,held,reference,reason,created FROM wallet_transactions WHERE uid=$1 ORDER BY id DESC",
 	// 客户只能读取自己当时购买的零售快照。不要将当前报价、采购金额或汇率混入对客账单。
 	"requests": `SELECT r.id,r.model,r.endpoint,r.key_id,r.price_id,p.provider,r.multiplier,p.input AS price_input,p.cached AS price_cached,
- p.output AS price_output,b.amount AS reserved,r.state,r.status,r.input,r.cached,r.output,r.fee,r.elapsed,r.created,
+ p.output AS price_output,b.amount AS reserved,r.state,r.status,r.limited,r.input,r.cached,r.output,r.fee,r.elapsed,r.created,
  r.route_strategy,r.route_reason,r.route_switched
  FROM requests r JOIN model_prices p ON p.id=r.price_id JOIN billing_reservations b ON b.request_id=r.id WHERE r.uid=$1`,
 	"topups": "SELECT r.id,p.amount,r.redeemed FROM redemption_codes r JOIN payment_orders p USING(reference) WHERE r.uid=$1 ORDER BY redeemed DESC",
@@ -40,14 +40,19 @@ var adminQueries = map[string]string{
 	"channel":  "SELECT * FROM channels",
 	"blocked":  "SELECT host(ip) AS ip FROM blocked_ips",
 	"invites":  "SELECT * FROM invitations",
+	// reserve 同一事务内用 now() 写入请求与预扣，按连接时区 Asia/Shanghai 取日，与 daily_usage 收入同日。
+	// 结算和退款都可能跨日，请求明细也会过期。按同一用户和请求号回查长期保留的 hold，
+	// UNIQUE(kind,reference) 保证每笔只计一次。缺少预扣时单列无账期的退款，禁止猜测日期或改写流水。
 	"reconcile": `WITH returned AS (
- SELECT original.created::date AS day, sum(refund.amount)::bigint AS refunds
- FROM wallet_transactions refund JOIN wallet_transactions original USING(reference)
- WHERE original.kind='settled' AND refund.kind='refund' GROUP BY 1
+ SELECT reserved.created::date AS day, sum(refund.amount)::bigint AS refunds
+ FROM wallet_transactions refund LEFT JOIN wallet_transactions reserved
+ ON reserved.kind='hold' AND reserved.reference=refund.reference AND reserved.uid=refund.uid
+ WHERE refund.kind='refund' GROUP BY 1
  )
  SELECT day::text AS day,fee,coalesce(refunds,0) AS refunds,cost,actual,tokens,router_tokens,
- router_tokens-coalesce(tokens,0) AS token_delta, coalesce(fee,0)-coalesce(refunds,0)-actual AS margin,note
- FROM daily_usage FULL JOIN reconciliation_records USING(day) LEFT JOIN returned USING(day) ORDER BY day DESC`,
+ router_tokens-coalesce(tokens,0) AS token_delta, coalesce(fee,0)-coalesce(refunds,0)-actual AS margin,
+ CASE WHEN day IS NULL THEN '原预扣流水缺失，请核对退款归属' ELSE note END AS note
+ FROM daily_usage FULL JOIN reconciliation_records USING(day) FULL JOIN returned USING(day) ORDER BY day DESC NULLS FIRST`,
 	"summary": `SELECT (SELECT count(*) FROM users) AS users,(SELECT count(DISTINCT uid) FROM requests WHERE created>=current_date) AS active,
  (SELECT coalesce(sum(amount*quantity),0)::bigint FROM payment_orders) AS receipts,
  (SELECT coalesce(sum(balance),0)::bigint FROM wallets) AS liability,

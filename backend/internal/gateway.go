@@ -325,6 +325,40 @@ func (s *Server) prepare(c *gin.Context, k identity, b map[string]json.RawMessag
 	return session, out, nil
 }
 
+// deliveryWriter 只记录下游正文是否写入失败，不缓存正文或底层错误。
+// 写入可能先于请求上下文收到断开通知，原生和转换路径必须使用同一个交付判断。
+type deliveryWriter struct {
+	gin.ResponseWriter
+	failed bool
+}
+
+// written 将短写也归为交付中断，调用方应立即停止当前输出。
+func (w *deliveryWriter) written(size, n int, err error) (int, error) {
+	if n != size && err == nil {
+		err = io.ErrShortWrite
+	}
+	w.failed = err != nil
+	return n, err
+}
+
+// Write 在普通 JSON 和 SSE 数据写入时保留第一次失败，不向已断开的客户端追加事件。
+func (w *deliveryWriter) Write(data []byte) (int, error) {
+	if w.failed {
+		return 0, io.ErrClosedPipe
+	}
+	n, err := w.ResponseWriter.Write(data)
+	return w.written(len(data), n, err)
+}
+
+// WriteString 覆盖 io.WriteString 直接写入的 SSE 事件名、数据前缀和分帧空行。
+func (w *deliveryWriter) WriteString(data string) (int, error) {
+	if w.failed {
+		return 0, io.ErrClosedPipe
+	}
+	n, err := w.ResponseWriter.WriteString(data)
+	return w.written(len(data), n, err)
+}
+
 // gateway 验证、限流和定价全部先于扣费。使用独立的结算上下文，保证客户端断开后仍能持久化待核状态。
 func (s *Server) gateway(c *gin.Context) error {
 	k, err := s.identify(c)
@@ -414,12 +448,15 @@ func (s *Server) gateway(c *gin.Context) error {
 	c.Header("X-Station-Reason", p.decision.reason)
 	start := time.Now()
 	result := outcome{status: 502}
+	dst := &deliveryWriter{ResponseWriter: c.Writer}
 	if route.target(model) != model {
 		result.publicModel = model
 	}
 	defer func() {
+		c.Writer = dst.ResponseWriter
 		result.elapsed = int(time.Since(start).Milliseconds())
-		if ctx.Err() != nil {
+		// 写出失败只改变交付状态，不能撤销已核实的用量、触发重发或把本次输出记为完整响应。
+		if dst.failed || ctx.Err() != nil {
 			result.status = 499
 		}
 		settle, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -467,6 +504,8 @@ func (s *Server) gateway(c *gin.Context) error {
 		}
 		return fail(502, "上游暂时不可用")
 	}
+	// 仅在开始交付上游正文后观察下游写入，网关自己返回的拒绝响应不影响原始结果。
+	c.Writer = dst
 	// 只有原生 Responses 可以把响应编号写入续聊绑定。所有转换路径只回送当前输出，
 	// 计量来自上游真实协议的终态，不能从合成的客户事件反推账单。
 	if k.plan.source != wire.Responses || route.Protocol != wire.Responses {

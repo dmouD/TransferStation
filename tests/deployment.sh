@@ -3,15 +3,16 @@
 # 使用预先构建的镜像，需 Docker Compose、Nginx、Python、GnuPG、OpenSSL、rsync。
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source tests/backup.sh
 umask 077
 tmp=$(mktemp -d)
-export GNUPGHOME="$tmp/gpg" STATION_ENV_FILE="$tmp/env" COMPOSE_PROJECT_NAME="ts-drill-$$"
-mkdir -m 700 "$GNUPGHOME" "$tmp/data" "$tmp/keys" "$tmp/router"
+export STATION_ENV_FILE="$tmp/env" COMPOSE_PROJECT_NAME="ts-drill-$$"
+mkdir -m 700 "$tmp/data" "$tmp/keys" "$tmp/router"
 compose(){ docker compose --env-file "$STATION_ENV_FILE" "$@"; }
 cleanup(){
     # 项目名含本次 PID，卷只包含本次演练数据，不允许复用现有生产项目。
     if [[ -s "$STATION_ENV_FILE" ]]; then compose down -v >/dev/null || true; fi
-    gpgconf --kill gpg-agent || true
+    stop_backup_agents "$tmp"
     rm -rf -- "$tmp"
 }
 trap cleanup EXIT
@@ -59,11 +60,23 @@ with sqlite3.connect(sys.argv[1]) as db:
     db.execute("CREATE TABLE fixture(v INTEGER)")
     db.execute("INSERT INTO fixture VALUES(42)")
 PY
-# 对两个临时收件人使用本机密钥环，测试结束一并清理。生产主机只应保存公钥。
-for name in data keys; do
-    gpg --quiet --batch --pinentry-mode loopback --passphrase '' --quick-generate-key "$name@example.test" rsa2048 encr 1d
-done
-export DATA_RECIPIENT=data@example.test KEY_RECIPIENT=keys@example.test
+# verify_station_restore 每种模式都新建独立目标，核对还原出的账户、冻结和余额流水。
+# 只列出归档目录不能证明表数据可读。创建空库失败时立即停止，禁止覆盖现有数据库。
+verify_station_restore() {
+    local target=$1 dump=$2 check
+    compose exec -T db createdb -U station "$target"
+    compose exec -T db pg_restore -U station --exit-on-error -d "$target" < "$dump"
+    check=$(compose exec -T db psql -U station -d "$target" -v ON_ERROR_STOP=1 -Atc "
+        SELECT count(*) FROM users u JOIN wallets w ON u.id=w.uid
+        WHERE u.email='test@example.test' AND w.balance=42000000 AND w.held=0
+          AND w.balance=(SELECT sum(amount) FROM wallet_transactions WHERE uid=u.id)
+          AND EXISTS(SELECT FROM schema_migrations WHERE version='011_request_limited.sql')")
+    [[ "$check" == 1 ]] || { echo "$target 的余额、流水或迁移记录不符" >&2; exit 1; }
+}
+
+# 备份环只有已核实的两把公钥。两个离线恢复环分别持有私钥，测试结束一并清理。
+prepare_backup_recipients "$tmp"
+approve_backup_recipients "$DATA_RECIPIENT" "$KEY_RECIPIENT"
 compose exec -T db psql -U station -d station -v ON_ERROR_STOP=1 <<'SQL'
 INSERT INTO users(email,password) VALUES('test@example.test','disabled');
 INSERT INTO wallets(uid,balance) VALUES(1,42000000);
@@ -72,29 +85,31 @@ SQL
 deploy/backup.sh
 mkdir "$tmp/recovery"
 for name in data keys; do
-    gpg --quiet --batch -d "$tmp/$name"/*.gpg | tar -C "$tmp/recovery" -xf -
+    mkdir "$tmp/recovery/$name"
+    extract_backup "$tmp" "$name" "$tmp/recovery/$name" "$tmp/$name"/*.gpg
 done
-cmp "$tmp/router/master.key" "$tmp/recovery/master.key"
-cmp "$STATION_ENV_FILE" "$tmp/recovery/station.env"
-python3 - "$tmp/recovery/workspace.db" <<'PY'
+cmp "$tmp/router/master.key" "$tmp/recovery/keys/master.key"
+cmp "$STATION_ENV_FILE" "$tmp/recovery/keys/station.env"
+[[ ! -e "$tmp/recovery/data/station.env" && ! -e "$tmp/recovery/data/master.key" ]]
+[[ ! -e "$tmp/recovery/keys/station.dump" && ! -e "$tmp/recovery/keys/workspace.db" ]]
+python3 - "$tmp/recovery/data/workspace.db" <<'PY'
 import sqlite3,sys
 with sqlite3.connect(sys.argv[1]) as db:
     assert db.execute("SELECT v FROM fixture").fetchone() == (42,)
 PY
-compose exec -T db createdb -U station recovery
-compose exec -T db pg_restore -U station --exit-on-error -d recovery < "$tmp/recovery/station.dump"
-check=$(compose exec -T db psql -U station -d recovery -Atc "SELECT count(*) FROM users u JOIN wallets w ON u.id=w.uid WHERE w.balance=42000000 AND w.balance=(SELECT sum(amount) FROM wallet_transactions WHERE uid=u.id)")
-test "$check" = 1
+verify_station_restore recovery "$tmp/recovery/data/station.dump"
 echo "独立恢复库的用户、余额、流水和模拟 RouterAPI 数据一致"
 # 纯独立模式仅恢复网关数据库和持有直连主密钥的独立配置包，完全不读取 RouterAPI 目录。
 mkdir "$tmp/only-data" "$tmp/only-keys" "$tmp/only-recovery"
 unset ROUTER_DATA_DIR
 BACKUP_MODE=station DATA_DEST="$tmp/only-data" KEY_DEST="$tmp/only-keys" deploy/backup.sh
-for name in only-data only-keys; do
-    gpg --quiet --batch -d "$tmp/$name"/*.gpg | tar -C "$tmp/only-recovery" -xf -
+for name in data keys; do
+    mkdir "$tmp/only-recovery/$name"
+    extract_backup "$tmp" "$name" "$tmp/only-recovery/$name" "$tmp/only-$name"/*.gpg
+    test ! -e "$tmp/only-recovery/$name/workspace.db"
+    test ! -e "$tmp/only-recovery/$name/master.key"
 done
-test ! -e "$tmp/only-recovery/workspace.db"
-test ! -e "$tmp/only-recovery/master.key"
-cmp "$STATION_ENV_FILE" "$tmp/only-recovery/station.env"
-compose exec -T db pg_restore --list < "$tmp/only-recovery/station.dump" >/dev/null
+cmp "$STATION_ENV_FILE" "$tmp/only-recovery/keys/station.env"
+[[ ! -e "$tmp/only-recovery/data/station.env" && ! -e "$tmp/only-recovery/keys/station.dump" ]]
+verify_station_restore station_recovery "$tmp/only-recovery/data/station.dump"
 echo "纯独立部署的数据库与密钥包校验通过"

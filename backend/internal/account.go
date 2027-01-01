@@ -14,7 +14,8 @@ import (
 
 // public 仅展示已发布价格和说明，不泄露采购价、内部限额或渠道状态细节。
 func (s *Server) public(c *gin.Context) error {
-	settings, err := s.rows(c, "SELECT site,registration,announcement,purchase, CASE WHEN NOT EXISTS(SELECT FROM channels WHERE active) THEN 'paused' WHEN NOT EXISTS(SELECT FROM models WHERE active) THEN 'unlisted' WHEN EXISTS(SELECT FROM requests WHERE status=200 AND created>now()-interval '15 minutes') THEN 'recent' ELSE 'unknown' END AS service FROM settings")
+	// 只有完整响应能支撑首页的近期完成提示。正常截断可以计费，但不算完整响应。
+	settings, err := s.rows(c, "SELECT site,registration,announcement,purchase, CASE WHEN NOT EXISTS(SELECT FROM channels WHERE active) THEN 'paused' WHEN NOT EXISTS(SELECT FROM models WHERE active) THEN 'unlisted' WHEN EXISTS(SELECT FROM requests WHERE status=200 AND NOT limited AND created>now()-interval '15 minutes') THEN 'recent' ELSE 'unknown' END AS service FROM settings")
 	if err != nil {
 		return err
 	}

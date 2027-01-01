@@ -1,0 +1,2 @@
+# Bash 的解释器行、here-document 和管道需使用 LF，避免 Windows 检出后备份脚本在预检前退出。
+*.sh text eol=lf

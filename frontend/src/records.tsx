@@ -48,7 +48,7 @@ const labels: Record<string, string> = {
   model: "模型",
   key_id: "密钥 ID",
   state: "结算状态",
-  status: "状态码",
+  status: "响应状态",
   input: "输入",
   cached: "缓存",
   output: "输出",
@@ -432,6 +432,15 @@ const adminRequestColumns = [
   "cost",
 ];
 
+/** 按服务端确认的终态展示截断，避免把已结算或 HTTP 200 解读为完整输出。
+ * 旧记录未保存截断证据，保留原状态码。独立显示取消状态，末帧交付失败仍可能按实结算。
+ */
+function responseStatus(row: Row) {
+  if (row.status === 200 && row.limited === true) return "200 · 已截断";
+  if (row.status === 499) return "499 · 交付中断";
+  return cell("status", row.status, "requests");
+}
+
 /** 仅合并客户密钥的显示字段，编辑和停用始终传递原始行的 ID 和整数微元。 */
 function keyCell(column: string, row: Row) {
   const value = cell(column, row[column], "keys");
@@ -576,6 +585,7 @@ export function Records({
       ["输出单价", money(row.price_output)],
       ["计费倍率", String(Number(row.multiplier) / 10000) + " ×"],
       ["原始预留", money(row.reserved)],
+      ["响应状态", responseStatus(row)],
       ["结算状态", states[String(row.state)] || row.state],
       ["已结算消费", counted ? money(row.fee) : "—"],
     ];
@@ -712,6 +722,9 @@ export function Records({
                         <td key={c} data-label={labels[c] || c}>
                           {customerKeys ? (
                             keyCell(c, r)
+                          ) : c === "status" &&
+                            (table === "requests" || table === "review") ? (
+                            responseStatus(r)
                           ) : customerRequests &&
                             c === "provider" &&
                             r.price_id != null ? (

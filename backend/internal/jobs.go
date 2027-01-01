@@ -30,6 +30,14 @@ func (s *Server) recoverHolds(ctx context.Context) error {
 	return nil
 }
 
+// requestAlerts 统计待核及近期异常请求，同一笔只计一次。正常交付且计量可信的截断不触发告警。
+// 若用量缺失或越界，仍会因 review 计入，不能因已开始返回 200 而屏蔽资金异常。
+func (s *Server) requestAlerts(ctx context.Context) (count, limit int, err error) {
+	err = s.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM requests
+ WHERE state='review' OR (created>now()-interval '5 minutes' AND status>=429)),alert_count FROM settings`).Scan(&count, &limit)
+	return
+}
+
 // notify 低余额按一次跌破提醒，充值后重新启用。聚合告警每半小时最多一封，不包含提示词或用户密钥。
 func (s *Server) notify(ctx context.Context) error {
 	if _, err := s.db.Exec(ctx, "UPDATE users u SET reminded=false FROM wallets w WHERE u.id=w.uid AND u.reminded AND w.balance>=u.low_balance"); err != nil {
@@ -50,8 +58,7 @@ func (s *Server) notify(ctx context.Context) error {
 	if addr == "" {
 		return nil
 	}
-	var n, limit int
-	err = s.db.QueryRow(ctx, "SELECT (SELECT count(*) FROM requests WHERE state='review' OR (created>now()-interval '5 minutes' AND status>=429)),alert_count FROM settings").Scan(&n, &limit)
+	n, limit, err := s.requestAlerts(ctx)
 	if err != nil {
 		return err
 	}

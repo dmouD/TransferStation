@@ -513,6 +513,91 @@ test("试调和报价详情显示请求发生时的原因，不向客户展示�
   await expect(page.locator("body")).not.toContainText("private-route");
 });
 
+// 用量分析只在完整响应下计算耗时。截断与待核可同时出现，不能把历史 502 推断成截断。
+test("客户可分辨截断、完整响应和待核，旧记录保留原状态", async ({ page }) => {
+  await page.route("**/api/usage?*", (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            label: "ts-demo",
+            value: "ts-demo",
+            calls: 4,
+            completed: 0,
+            limited: 2,
+            unresolved: 1,
+            average_ms: null,
+            fee: "120",
+            input: "200",
+            cached: "160",
+            output: "20",
+          },
+        ],
+      },
+    }),
+  );
+  const item = {
+    model: "ts-demo",
+    price_id: 12,
+    multiplier: 10000,
+    status: 200,
+    limited: true,
+    reserved: 2034,
+    input: 100,
+    cached: 80,
+    output: 10,
+    state: "settled",
+    fee: 60,
+  };
+  await page.route("**/api/data/requests?*", (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          { ...item, id: "req_partial" },
+          { ...item, id: "req_closed", status: 499 },
+          {
+            ...item,
+            id: "req_wait",
+            state: "review",
+            fee: 0,
+            input: null,
+            cached: null,
+            output: null,
+          },
+          {
+            model: "ts-demo",
+            id: "req_old",
+            status: 502,
+            state: "released",
+            fee: 0,
+          },
+        ],
+        more: false,
+      },
+    }),
+  );
+  await page.goto("/app/#usage");
+  const line = page.getByRole("row").filter({ hasText: "ts-demo" });
+  await expect(line).toContainText("0 / 4");
+  await expect(line).toContainText("已截断 2 次");
+  await expect(line.locator('[data-label="平均耗时"]')).toHaveText("—");
+  await line.getByRole("link", { name: "查看记录" }).click();
+  const paid = page.getByRole("row").filter({ hasText: "req_partial" });
+  await expect(paid).toContainText("200 · 已截断");
+  await expect(paid).toContainText("已结算");
+  const waiting = page.getByRole("row").filter({ hasText: "req_wait" });
+  await expect(waiting).toContainText("200 · 已截断");
+  await expect(waiting).toContainText("待核");
+  const closed = page.getByRole("row").filter({ hasText: "req_closed" });
+  await expect(closed).toContainText("499 · 交付中断");
+  await expect(closed).toContainText("已结算");
+  const old = page.getByRole("row").filter({ hasText: "req_old" });
+  await expect(old).toContainText("502");
+  await expect(old).not.toContainText("已截断");
+  await paid.getByRole("button", { name: "报价 #12" }).click();
+  await expect(page.getByRole("dialog")).toContainText("200 · 已截断");
+});
+
 test("运营请求表可查线路和选路快照，扩展的内部字段不会自动显示", async ({
   page,
 }) => {
@@ -533,7 +618,10 @@ test("运营请求表可查线路和选路快照，扩展的内部字段不会�
             route_strategy: "price",
             route_reason: "fallback",
             route_switched: true,
-            route_ok: false,
+            route_ok: null,
+            status: 200,
+            limited: true,
+            state: "settled",
             route_revision: 3,
             route_generation: 1,
             internal_hint: "private-marker",
@@ -548,6 +636,8 @@ test("运营请求表可查线路和选路快照，扩展的内部字段不会�
   await expect(table).toContainText("north-b");
   await expect(table).toContainText("价格优先");
   await expect(table).toContainText("预检后切换线路或商家");
+  await expect(table).toContainText("200 · 已截断");
+  await expect(table).toContainText("已结算");
   await expect(table).not.toContainText("private-marker");
 });
 
