@@ -39,6 +39,12 @@ func TestNamespaceRoundtrip(t *testing.T) {
 			t.Fatalf("%s 还原失败 %s %v", up, body, err)
 		}
 	}
+	// 转换预检不应把展平后的名称或拼接描述写回原生请求。原生仍使用真实分组和函数名。
+	native, err := req.Encode(Responses, "alias", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRequestJSON(t, native, strings.Replace(raw, `"model":"demo"`, `"model":"alias","stream":false,"max_output_tokens":4096`, 1))
 	// 普通函数主动采用同一扁平名称时，禁止让跨协议目标替用户挑一个。
 	conflict := parseRequestFixture(t, Responses, strings.Replace(raw, `"name":"lookup"`, `"name":"ns4_desk_lookup"`, 1))
 	if conflict.Compatible(Chat) || conflict.Compatible(Messages) || !conflict.Compatible(Responses) {

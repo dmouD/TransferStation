@@ -11,8 +11,12 @@ import (
 
 // readOptions 只保留本服务有计量依据的选项。模型和输出上限在 Encode 重新写入，
 // 终端提交的用户身份、调试元数据和缓存标识不能跨越客户边界或写入共享上游。
-func (s *requestShape) readOptions(r *Request) bool {
+// native 只在首次核验原生 Responses 时为真，转换阶段仍须满足可无损转换的子集。
+func (s *requestShape) readOptions(r *Request, native bool) bool {
 	b := s.body
+	if _, set := b["cache_control"]; set && r.source == Responses {
+		return false
+	}
 	if strings.TrimSpace(reqString(b["model"])) == "" || !stripRequestCache(b) {
 		return false
 	}
@@ -31,6 +35,10 @@ func (s *requestShape) readOptions(r *Request) bool {
 			}
 			delete(b, k)
 		case "user", "safety_identifier", "prompt_cache_key":
+			if native && v == nil {
+				delete(b, k)
+				continue
+			}
 			if reqString(v) == "" {
 				return false
 			}
@@ -80,7 +88,7 @@ func (s *requestShape) readOptions(r *Request) bool {
 					return false
 				}
 			case Responses:
-				if !responseOption(k, v) {
+				if !responseOption(k, v) && !(native && nativeOption(k, v)) {
 					return false
 				}
 			}
@@ -222,8 +230,7 @@ func (s *requestShape) chatOption(k string, v any) bool {
 	return false
 }
 
-// responseOption 仅在 Responses 跨协议时使用。引用历史、已存在的推理密文和托管工具没有
-// 无状态等价项，原生路径仍由网关执行原有归属校验，不受这里的白名单影响。
+// responseOption 校验原生与转换共用的选项。网关另行核对实际续聊归属。
 func responseOption(k string, v any) bool {
 	switch k {
 	case "input", "max_output_tokens":

@@ -356,7 +356,18 @@ test("人工发码、邮箱注册、充值、流式调用与账单查询", async
   await expect(winner).toContainText("南星模型");
   await verifyMerchantFlow(admin, page);
   await admin.close();
-  await page.getByRole("link", { name: "控制台" }).click();
+  // 四个汉字共 12 字节。通过真实改密接口后旧会话应失效，再用同一密码从登录页进入。
+  await page.getByRole("link", { name: "个人设置" }).click();
+  await page.getByRole("button", { name: "更改密码" }).click();
+  const nextPassword = Array.from(randomBytes(4), (byte) =>
+    String.fromCharCode(0x4e00 + byte),
+  ).join("");
+  await dialog.locator("#old").fill(password);
+  await dialog.locator("#password").fill(nextPassword);
+  await dialog.locator("button[type=submit]").click();
+  await expect(dialog.getByRole("heading", { name: "登录" })).toBeVisible();
+  expect((await page.request.get("/api/me")).status()).toBe(401);
+  await login(page, email, nextPassword);
   await page.getByRole("button", { name: "切换主题" }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByText("可用余额", { exact: true })).toBeVisible();

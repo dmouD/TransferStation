@@ -101,6 +101,8 @@ func (s *requestShape) readTools(p Protocol) bool {
 			if _, ok := choice["namespace"]; ok && reqString(choice["namespace"]) == "" {
 				return false
 			}
+			// 选择项可能同时用于原生编码，别名只属于转换副本。
+			choice = maps.Clone(choice)
 			choice["name"] = s.alias(reqString(choice["namespace"]), reqString(choice["name"]))
 		}
 		s.choice, s.namedTool = "function", reqString(choice["name"])

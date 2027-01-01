@@ -277,8 +277,68 @@ test("编辑器按需下载，创建成功后刷新故障和主题变化不会�
   );
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect(dialog.locator("textarea[readonly]")).not.toHaveValue("");
-  await dialog.getByRole("button", { name: "我已保存" }).click();
+  await page.keyboard.press("Escape");
+  await page.mouse.click(5, 5);
+  await expect(dialog.locator("textarea[readonly]")).toHaveValue(
+    "fixture-only",
+  );
+  await expect(dialog.locator(".ant-modal-close")).toHaveCount(0);
+  await expect(dialog).toContainText("停用");
+  await dialog.getByRole("button", { name: "我已保存" }).press("Space");
   await expect(page.locator("textarea[readonly]")).toHaveCount(0);
+  expect(writes).toBe(1);
+});
+
+test("建钥后会话过期仍须清除明文，不将一次性值留在浏览器存储或网址中", async ({
+  page,
+}) => {
+  // 首次加载有会话。建钥后等弹窗出现再让刷新请求返回 401，区分身份失效与临时网络故障。
+  let writes = 0;
+  let expire!: () => void;
+  const expiry = new Promise<void>((resolve) => {
+    expire = resolve;
+  });
+  await page.route("**/api/me", async (route) => {
+    if (!writes) return route.fulfill({ json: fakeAccount });
+    await expiry;
+    return route.fulfill({ status: 401, json: {} });
+  });
+  await page.route("**/api/data/requests?*", (route) =>
+    route.fulfill({ json: { items: [], more: false } }),
+  );
+  const marker = "one-time-fixture-only";
+  await page.route("**/api/account/create", (route) => {
+    writes++;
+    return route.fulfill({ json: { secret: marker } });
+  });
+  await page.goto("/app/#overview");
+  await page.getByRole("button", { name: "创建密钥" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("名称").fill("会话测试");
+  const value = dialog.getByLabel("新建 API 密钥");
+  try {
+    // 同一轮事件连续触发表单提交。明文出现前后都只应有一次写入。
+    await dialog.locator("form").evaluate((node: HTMLFormElement) => {
+      node.requestSubmit();
+      node.requestSubmit();
+    });
+    await expect(value).toHaveValue(marker);
+    expect(
+      await page.evaluate(
+        (text) =>
+          [
+            location.href,
+            JSON.stringify(localStorage),
+            JSON.stringify(sessionStorage),
+          ].some((item) => item.includes(text)),
+        marker,
+      ),
+    ).toBe(false);
+  } finally {
+    expire();
+  }
+  await expect(dialog.getByRole("heading", { name: "登录" })).toBeVisible();
+  await expect(value).toHaveCount(0);
   expect(writes).toBe(1);
 });
 

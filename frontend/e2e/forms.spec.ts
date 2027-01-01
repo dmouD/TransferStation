@@ -12,6 +12,134 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+// 所有输入仅用于本机模拟表单。仅记录提交次数和字节数，不能在断言中打印密码。
+for (const mode of ["register", "reset", "change"] as const) {
+  test(`新密码按 UTF-8 字节校验上下限，完整提交有效值 · ${mode}`, async ({
+    page,
+  }) => {
+    const change = mode === "change";
+    await page.route("**/api/me", (route) =>
+      route.fulfill(
+        change
+          ? {
+              json: {
+                user: {
+                  id: 1,
+                  admin: false,
+                  email: "demo@example.test",
+                  low_balance: 0,
+                },
+              },
+            }
+          : { status: 401, json: {} },
+      ),
+    );
+    const bytes: number[] = [];
+    await page.route(
+      "**/api/" + (change ? "account/password" : "auth/" + mode),
+      (route) => {
+        const data = route.request().postDataJSON();
+        bytes.push(Buffer.byteLength(data.password, "utf8"));
+        return route.fulfill({ json: {} });
+      },
+    );
+    await page.goto("/app/#" + (change ? "profile" : mode));
+    const dialog = page.getByRole("dialog");
+    if (change) {
+      await page.getByRole("button", { name: "更改密码" }).click();
+      await dialog.locator("#old").fill("旧值");
+    } else {
+      await dialog.locator("#email").fill("demo@example.test");
+      await dialog.locator("#code").fill("123456");
+    }
+    const input = dialog.locator("#password"),
+      submit = dialog.locator("button[type=submit]");
+    for (const invalid of ["测".repeat(3), "测".repeat(24) + "x"]) {
+      await input.fill(invalid);
+      await submit.click();
+      await expect(dialog.getByText(/密码长度应为 10 至 72/)).toBeVisible();
+      expect(bytes).toEqual([]);
+    }
+    const valid = change
+      ? "测试示例"
+      : mode === "register"
+        ? "测".repeat(3) + "a"
+        : "😀".repeat(18);
+    await input.fill(valid);
+    await submit.click();
+    await expect
+      .poll(() => bytes)
+      .toEqual([change ? 12 : mode === "register" ? 10 : 72]);
+  });
+}
+
+test("登录只校验必填，多字节密码和已有短密码交由服务端核验", async ({
+  page,
+}) => {
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  let requests = 0;
+  await page.route("**/api/auth/login", (route) => {
+    requests++;
+    return route.fulfill({ status: 400, json: { error: "本地模拟登录" } });
+  });
+  await page.goto("/app/#login");
+  const dialog = page.getByRole("dialog");
+  await dialog.locator("#email").fill("demo@example.test");
+  const submit = dialog.locator("button[type=submit]");
+  await submit.click();
+  await expect(dialog.getByText("请输入密码")).toBeVisible();
+  expect(requests).toBe(0);
+  for (const value of ["测试示例", "旧值"]) {
+    const sent = page.waitForResponse("**/api/auth/login");
+    await dialog.locator("#password").fill(value);
+    await submit.click();
+    await sent;
+  }
+  expect(requests).toBe(2);
+});
+
+test("窄屏发码后遮罩和 Esc 保留整批兑换码，键盘确认后清除", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+  await page.route("**/api/me", (route) =>
+    route.fulfill({
+      json: { user: { id: 1, admin: true, email: "operator@example.test" } },
+    }),
+  );
+  await page.route("**/api/admin/data/codes?*", (route) =>
+    route.fulfill({ json: { items: [], more: false } }),
+  );
+  let writes = 0;
+  await page.route("**/api/admin/issue", (route) => {
+    writes++;
+    return route.fulfill({
+      json: { codes: Array.from({ length: 100 }, (_, i) => "demo-" + i) },
+    });
+  });
+  await page.goto("/app/#admin/codes");
+  await page.getByRole("button", { name: "确认收款并发码" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator("#reference").fill("demo-batch");
+  await dialog.locator("#amount").fill("1.25");
+  await dialog.locator("#quantity").fill("100");
+  await dialog.locator("button[type=submit]").click();
+  const codes = dialog.locator("textarea[readonly]");
+  await expect(codes).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.mouse.click(3, 3);
+  await expect(codes).toBeVisible();
+  expect((await codes.inputValue()).split("\n").length).toBe(100);
+  await expect(dialog.locator(".ant-modal-close")).toHaveCount(0);
+  await expect(dialog).toContainText("作废");
+  await dialog.getByRole("button", { name: "我已保存" }).press("Enter");
+  await expect(page.locator("textarea[readonly]")).toHaveCount(0);
+  expect(writes).toBe(1);
+});
+
 test("账户切换保留弹窗，收起动态码立即移除字段，跟随系统减少动效", async ({
   page,
 }) => {

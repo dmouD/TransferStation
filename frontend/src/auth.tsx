@@ -5,6 +5,7 @@ import { ShieldCheck, ChevronDown, LockKeyhole, Mail } from "lucide-react";
 import { api, type PublicInfo } from "./api";
 import { StackArt } from "./art";
 import { Brand } from "./brand";
+import { newPasswordRules } from "./password";
 
 interface AuthProps {
   mode: string;
@@ -167,10 +168,15 @@ function AuthStep({
             <Form.Item
               label={login ? "密码" : "新密码"}
               name="password"
-              rules={[{ required: true, min: 10, message: "密码至少 10 位" }]}
+              rules={
+                login
+                  ? [{ required: true, message: "请输入密码" }]
+                  : newPasswordRules
+              }
             >
               <Input.Password
                 prefix={<LockKeyhole size={17} />}
+                placeholder={login ? undefined : "10 至 72 字节，按 UTF-8 计算"}
                 autoComplete={login ? "current-password" : "new-password"}
               />
             </Form.Item>

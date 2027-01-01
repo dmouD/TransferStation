@@ -23,6 +23,13 @@ func (p price) maximumFee(output int, multiplier int64) (int64, error) {
 	return quote(usage{int64(p.ContextLimit), 0, int64(output)}, p.Input, p.Cached, p.Output, multiplier, 10000)
 }
 
+// previewBudget 在一次预览的顺序选路内使用。总页数等于一次完整的单线路目录上限，
+// 避免因商家或备线增多放大免费查询。正式选路与并行模型目录不持有此对象。
+type previewBudget struct{ remaining int }
+
+// errPreviewLimit 表示本次核对没有完成，不是缺货或故障，不能据此改选其他商家。
+var errPreviewLimit = fail(503, "本次比价预览的目录页数已达上限，请缩小商家范围后再试")
+
 // compare 只按当前客户的真实订阅和指定策略模拟新请求，使用标准倍率，无密钥、无推理、无预扣。
 // 仅返回商家与零售选择原因，内部线路、工作空间和上游目录不出现在响应中。
 func (s *Server) compare(c *gin.Context) error {
@@ -54,7 +61,8 @@ func (s *Server) compare(c *gin.Context) error {
 	if err := s.allow(ctx, "comparison:"+strconv.Itoa(uid), 12, 60); err != nil {
 		return err
 	}
-	k := identity{plan: &transferPlan{source: b.Protocol}, uid: uid, multiplier: 10000, market: true, policy: policy, seed: token(16)}
+	plan := &transferPlan{source: b.Protocol, preview: &previewBudget{remaining: catalogPageLimit}}
+	k := identity{plan: plan, uid: uid, multiplier: 10000, market: true, policy: policy, seed: token(16)}
 	p, err := s.bestOffer(ctx, k, b.Model, "", b.Output, b.Compact)
 	if err != nil {
 		return err
@@ -175,6 +183,9 @@ func (s *Server) bestOffer(ctx context.Context, k identity, model, previous stri
 	for i, offer := range offers {
 		p := offer.price
 		r, switched, issue := s.chooseRoute(ctx, pools, p.Provider, model, compact, k.bound, k.seed, k.policy.Fallback && i+1 < len(offers))
+		if issue == "budget" {
+			return price{}, errPreviewLimit
+		}
 		if issue != "" {
 			skipped = append(skipped, routeSkip{p.Provider, issue})
 			if previous != "" {

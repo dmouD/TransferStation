@@ -180,8 +180,8 @@ func weightedOrder(list []upstreamRoute, seed string) []upstreamRoute {
 }
 
 // probeCandidate 对每个候选单独限制目录等待。主动取消或总预算耗尽不计为上游故障。
-// 只有独立线路进入被动冷却，兼容授权沿用旧目录和错误语义。
-func (s *Server) probeCandidate(ctx context.Context, r upstreamRoute, short bool) ([]string, error) {
+// 只有正式目录和推理前的独立线路核对影响冷却。预览失败不累计，成功也不清除真实故障。
+func (s *Server) probeCandidate(ctx context.Context, r upstreamRoute, short bool, preview *previewBudget) ([]string, error) {
 	probeCtx := ctx
 	if short || r.ID != "" {
 		var cancel context.CancelFunc
@@ -193,8 +193,8 @@ func (s *Server) probeCandidate(ctx context.Context, r upstreamRoute, short bool
 		probeCtx, cancel = context.WithTimeout(ctx, window)
 		defer cancel()
 	}
-	ids, err := s.routeCatalog(probeCtx, r)
-	if ctx.Err() == nil {
+	ids, err := s.routeCatalog(probeCtx, r, preview)
+	if preview == nil && ctx.Err() == nil {
 		s.healthSignal(r, true, err == nil)
 	}
 	return ids, err
@@ -210,7 +210,9 @@ func (s *Server) chooseRoute(ctx context.Context, pools routePools, provider, mo
 	issue := "missing"
 	order := weightedOrder(candidates, seed)
 	// 运营主备顺序优先。同一级先使用原生能力，各组内部保留按会话权重抽取的顺序。
+	var preview *previewBudget
 	if pools.plan != nil {
+		preview = pools.plan.preview
 		source := pools.plan.source
 		slices.SortStableFunc(order, func(a, b upstreamRoute) int {
 			if a.Priority != b.Priority {
@@ -239,7 +241,10 @@ func (s *Server) chooseRoute(ctx context.Context, pools routePools, provider, mo
 		if r.ID == "" && provider == "" {
 			return r, false, ""
 		}
-		ids, err := s.probeCandidate(ctx, r, allowNext || i+1 < len(candidates))
+		ids, err := s.probeCandidate(ctx, r, allowNext || i+1 < len(candidates), preview)
+		if err == errPreviewLimit {
+			return upstreamRoute{}, false, "budget"
+		}
 		if err != nil {
 			issue = "error"
 			continue

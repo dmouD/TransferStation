@@ -7,6 +7,7 @@ import (
 	"compress/zlib"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -176,8 +177,10 @@ func decodeBody(c *gin.Context) (map[string]json.RawMessage, error) {
 	if len(data) > max || errors.As(err, &large) {
 		return nil, fail(413, "请求超过 16 MiB")
 	}
+	// v2 在读入顶层映射前检查整包 JSON，包括 RawMessage 中对象的重复键与非法 Unicode。
+	// 不返回解析器的原始诊断，避免响应中带出客户数据。
 	var body map[string]json.RawMessage
-	if err != nil || json.Unmarshal(data, &body) != nil || body == nil {
+	if err != nil || jsonv2.Unmarshal(data, &body) != nil || body == nil {
 		return nil, fail(400, "请求格式无效")
 	}
 	return body, nil
@@ -185,62 +188,16 @@ func decodeBody(c *gin.Context) (map[string]json.RawMessage, error) {
 
 func str(raw json.RawMessage) string { var v string; json.Unmarshal(raw, &v); return v }
 
-// checkItems 不开放共享账号下的文件、会话、向量库和任意历史条目读取。普通工具参数和消息原样保留。
-func checkItems(v any) bool {
-	switch item := v.(type) {
-	case []any:
-		for _, x := range item {
-			if !checkItems(x) {
-				return false
-			}
-		}
-	case map[string]any:
-		if item["type"] == "item_reference" || item["additional_tools"] != nil || item["file_id"] != nil || item["vector_store_ids"] != nil {
-			return false
-		}
-		for _, x := range item {
-			if !checkItems(x) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// prepare 限制可计费功能，并为客户提供独立的缓存与前序响应命名空间。
-// 服务端托管工具可能单独扣费，因此只放行本地工具和不执行外部调用的定义。
+// prepare 在协议校验后核验前序响应归属和报价能力。只向编码计划写入服务端生成的
+// 缓存与身份摘要，不修改客户的原始请求字节，也不从中拼接任何出站字段。
 func (s *Server) prepare(c *gin.Context, k identity, b map[string]json.RawMessage, p *price) (string, int, error) {
 	bad := fail(400, "请求包含未开放的能力或参数")
 	compact := strings.HasSuffix(c.Request.URL.Path, "/compact")
 	model := str(b["model"])
 	out := k.plan.request.MaxOutput
 	if k.plan.source == wire.Responses {
-		// 原生特性不经过消息格式转换。移除外部标识，后面统一写入租户隔离摘要。
-		delete(b, "user")
-		delete(b, "metadata")
-		delete(b, "client_metadata")
-		delete(b, "safety_identifier")
 		if compact && !p.Compact {
 			return "", 0, fail(400, "当前模型未开放 Compact")
-		}
-		if b["route"] != nil || b["upstream"] != nil || b["routing"] != nil || b["provider"] != nil || b["channel"] != nil || b["router"] != nil || b["conversation"] != nil || b["prompt"] != nil || b["background"] != nil && string(b["background"]) != "false" || b["service_tier"] != nil && str(b["service_tier"]) != "default" && str(b["service_tier"]) != "auto" {
-			return "", 0, bad
-		}
-		if stream := string(b["stream"]); stream != "" && stream != "false" && (compact || stream != "true") {
-			return "", 0, bad
-		}
-		var input any
-		if b["input"] != nil && (json.Unmarshal(b["input"], &input) != nil || !checkItems(input)) {
-			return "", 0, bad
-		}
-		for _, field := range []string{"tools", "additional_tools"} {
-			raw := b[field]
-			if raw == nil {
-				continue
-			}
-			if !wire.ClientTools(raw) {
-				return "", 0, bad
-			}
 		}
 		if raw := b["previous_response_id"]; raw != nil && string(raw) != "null" {
 			// 绑定检查发生在任何商家目录查询前。切换计费模式不得把原响应编号交给别的商家。
@@ -253,13 +210,6 @@ func (s *Server) prepare(c *gin.Context, k identity, b map[string]json.RawMessag
 			if err != nil {
 				return "", 0, err
 			}
-		}
-		// Compact 按模型固定上限预扣，不允许不同兼容实现自行套用另一套上限。
-		if compact && b["max_output_tokens"] != nil {
-			return "", 0, fail(400, "Compact 不接受 max_output_tokens")
-		}
-		if !compact {
-			b["max_output_tokens"] = json.RawMessage(strconv.Itoa(out))
 		}
 	}
 	// 会话只提供确定性的同级权重抽样，不得绕过商家、健康、型号及续聊检查。
@@ -308,19 +258,18 @@ func (s *Server) prepare(c *gin.Context, k identity, b map[string]json.RawMessag
 	route := p.decision.route
 	if route.ID != "" {
 		ns += fmt.Sprintf(":route:%s:%d", route.ID, route.Generation)
-		b["model"], _ = json.Marshal(route.target(model))
 	}
 	session := ""
 	if hint != "" {
 		session = s.digest(ns, hint)
 		if cacheHint != "" {
-			b["prompt_cache_key"], _ = json.Marshal(s.digest(ns, cacheHint))
+			k.plan.cacheKey = s.digest(ns, cacheHint)
 		} else if !compact {
-			b["prompt_cache_key"], _ = json.Marshal(session)
+			k.plan.cacheKey = session
 		}
 	}
 	if !compact {
-		b["safety_identifier"], _ = json.Marshal(s.digest("safety", ns))
+		k.plan.safetyID = s.digest("safety", ns)
 	}
 	return session, out, nil
 }
@@ -433,7 +382,7 @@ func (s *Server) gateway(c *gin.Context) error {
 	}
 	path := c.Request.URL.Path
 	route := p.decision.route
-	target, payload, err := k.plan.encode(body, route, model, path)
+	target, payload, err := k.plan.encode(route, model, path)
 	if err != nil {
 		return err
 	}
