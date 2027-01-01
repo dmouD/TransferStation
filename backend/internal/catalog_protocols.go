@@ -16,16 +16,26 @@ import (
 	"transferstation/internal/wire"
 )
 
+// catalogPageLimit 是单条线路的分页上限，也限制一次免费预览的全部目录 GET 次数。
+const catalogPageLimit = 16
+
 // routeCatalog 将单线路所有页限制在 6 秒、总计 2 MiB、最多 16 页内。
 // 兼容单页的 OpenAI 风格响应。Messages 只使用固定端点及已核验的 after_id，不接受任意链接。
-func (s *Server) routeCatalog(ctx context.Context, r upstreamRoute) ([]string, error) {
+func (s *Server) routeCatalog(ctx context.Context, r upstreamRoute, preview *previewBudget) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	ids := []string{}
 	next := ""
 	seen := map[string]bool{}
 	var remaining int64 = 2 << 20
-	for page := 0; page < 16; page++ {
+	for page := 0; page < catalogPageLimit; page++ {
+		// 预算在每次网络请求之前扣减，失败的 GET 同样占用一次，未读完不能据此判断缺货。
+		if preview != nil {
+			if preview.remaining == 0 {
+				return nil, errPreviewLimit
+			}
+			preview.remaining--
+		}
 		res, err := s.upstream(ctx, "/v1/models", nil, "", r, next)
 		if err != nil {
 			return nil, fail(502, "上游连接失败")

@@ -276,7 +276,7 @@ func (s *Server) probeRoute(c *gin.Context) error {
 		if !s.routes.allowed[r.Origin] {
 			return fail(409, "该线路的源已移出允许清单")
 		}
-		models, probeErr := s.routeCatalog(ctx, r)
+		models, probeErr := s.routeCatalog(ctx, r, nil)
 		logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
 		if err := pgx.BeginFunc(logCtx, s.db, func(tx pgx.Tx) error {

@@ -16,6 +16,7 @@ type transferPlan struct {
 	source     wire.Protocol
 	request    *wire.Request
 	compatible map[wire.Protocol]bool
+	preview    *previewBudget // 仅免费比价分配，按请求跨商家、线路和目录分页共享。
 }
 
 // requestPlan 在任何目录探测前检查输出上限、流式开关和非 Responses 的协议结构。

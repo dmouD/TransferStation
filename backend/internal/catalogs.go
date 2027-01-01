@@ -70,7 +70,7 @@ func (s *Server) collectCatalogs(ctx context.Context, pools routePools, scope ma
 					results <- result
 					continue
 				}
-				ids, err := s.probeCandidate(ctx, r, len(targets) > 1 && r.ID != "")
+				ids, err := s.probeCandidate(ctx, r, len(targets) > 1 && r.ID != "", nil)
 				result.failed = err != nil
 				if err == nil {
 					if job.models == nil {
