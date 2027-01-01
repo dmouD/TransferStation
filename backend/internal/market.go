@@ -177,8 +177,7 @@ func (s *Server) adminMarket(c *gin.Context) error {
 	if err != nil {
 		return err
 	}
-	c.JSON(200, gin.H{"configured": ids, "providers": providers, "offers": offers, "models": models})
-	return nil
+	return s.withChannelStatus(c, gin.H{"configured": ids, "providers": providers, "offers": offers, "models": models})
 }
 
 // saveProvider 不提供删除或重命名编号功能，历史请求与订阅始终指向同一商业主体。

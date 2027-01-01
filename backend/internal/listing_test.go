@@ -78,6 +78,30 @@ func matureListing(d *dispatchFixture, id int) {
  effective_at=effective_at-interval '4 hours' WHERE id=$1 AND status='scheduled'`, id)
 }
 
+// TestListingPerVersionReview 连续两次恰好上涨四分之一，相对首发已经超过 25%，
+// 仍按每次提交时的在售价分别判断。单次超过一微元则必须审核，不能直接排期。
+func TestListingPerVersionReview(t *testing.T) {
+	d := listingFixture(t)
+	listingResponse(d, listingSubmit, firstListing, "pending")
+	listingResponse(d, listingReview, initialApproval, "published")
+	for i, input := range []int64{875000, 1093750} {
+		change := listingChange(2+i, input, 0, 1200000)
+		if got := listingResponse(d, listingPreview, change, "preview"); got["requires_review"] != false || got["delay_hours"] != float64(3) {
+			t.Fatalf("第 %d 次正好涨 25%% 应免审排期三小时", i+1)
+		}
+		listingResponse(d, listingSubmit, change, "scheduled")
+		matureListing(d, 2+i)
+		if err := d.s.applyDueListings(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 输出从 1200000 变为 1500001，突破该项逐版阈值。输入下降不抵消输出涨幅。
+	listingResponse(d, listingSubmit, listingChange(4, 1000000, 0, 1500001), "pending")
+	d.check(`(SELECT count(*)=2 FROM merchant_proposals WHERE status='published' AND NOT requires_review)
+ AND (SELECT requires_review AND effective_at IS NULL FROM merchant_proposals WHERE id=4)
+ AND (SELECT input=1093750 AND output=1200000 FROM current_prices WHERE provider='north')`)
+}
+
 // TestListingLifecycle 从申请、报价预览、双人审批一直到生效、三小时等待、重启补发和再下架。
 // 每步核对旧快照、状态和低价通知，特别覆盖缓存从零涨价以及跨商家越权。
 func TestListingLifecycle(t *testing.T) {
@@ -112,6 +136,7 @@ func TestListingLifecycle(t *testing.T) {
 	}
 	listingResponse(d, listingReview, initialApproval, "published")
 	d.must(listingReview, listingAdmin, initialApproval, 409)
+	drainAlerts(t, d.s)
 	d.check(`EXISTS(SELECT FROM current_prices WHERE id=2 AND provider='north' AND compact AND input=700000 AND buy_input=123456 AND fx=7200000)
  AND (SELECT count(*)=1 FROM price_alert_inbox WHERE uid=803)`)
 	d.must(listingSubmit, listingMerchant, firstListing, 409)

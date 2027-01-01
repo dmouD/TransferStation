@@ -46,6 +46,15 @@ func (s *Server) reviewListing(c *gin.Context) error {
 				return err
 			}
 		} else {
+			// 管理员可能曾经是该商家的申请人。驳回与取消也只能由其他运营账号处理。
+			var owner int
+			if err := tx.QueryRow(ctx, `SELECT a.uid FROM merchant_proposals p JOIN merchant_applications a ON a.id=p.application_id
+ WHERE p.id=$1 FOR SHARE OF a`, b.ID).Scan(&owner); err != nil {
+				return err
+			}
+			if owner == actor {
+				return fail(403, "不能审核自己的报价")
+			}
 			status := "rejected"
 			if b.Action == "cancel" {
 				status = "cancelled"
@@ -149,6 +158,14 @@ func (s *Server) processListing(ctx context.Context, tx pgx.Tx, id, actor int, p
 	}
 	if err != nil {
 		return err
+	}
+	// 通道维护会暂停通过和定时发布，保留原状态和截止时间。锁内复查覆盖扫描与暂停交错，
+	// 授权撤销、下架或版本变化仍由对应写入事务使提案失效。
+	if st.baseID != 0 && !st.channelActive {
+		if due {
+			return nil
+		}
+		return fail(409, "全局通道已暂停，恢复后再审核")
 	}
 	if due {
 		actor = saved.reviewer

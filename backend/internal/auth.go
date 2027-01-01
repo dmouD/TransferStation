@@ -7,11 +7,13 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"os"
 	"strings"
 	"time"
@@ -21,6 +23,14 @@ import (
 	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/bcrypt"
 )
+
+// errMailUnknown 仅表示提交 DATA 结束符时未取得确定回执，邮件可能已被接收。
+// 后台任务不得将其与连接失败、明确拒绝混在一起自动重发。
+var errMailUnknown = errors.New("邮件提交结果未知")
+
+// errMailUnavailable 表示尚未指定收件人时，公共连接、身份或发件人配置已经失败。
+// 各后台队列应结束本轮，避免逐个消耗其他用户的重试额度或在同一故障上反复等待。
+var errMailUnavailable = errors.New("邮件服务暂时不可用")
 
 // send 使用强制 STARTTLS，避免明文传输认证信息。邮件正文只由服务端模板生成。
 func (s *Server) send(email, body string) error {
@@ -33,26 +43,26 @@ func (s *Server) send(email, body string) error {
 	}
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), 5*time.Second)
 	if err != nil {
-		return err
+		return errMailUnavailable
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(12 * time.Second))
 	cl, err := smtp.NewClient(conn, host)
 	if err != nil {
-		return err
+		return errMailUnavailable
 	}
 	defer cl.Close()
 	if err = cl.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
-		return err
+		return errMailUnavailable
 	}
 	if user != "" {
 		if err = cl.Auth(smtp.PlainAuth("", user, os.Getenv("SMTP_PASSWORD"), host)); err != nil {
-			return err
+			return errMailUnavailable
 		}
 	}
 	from := os.Getenv("SMTP_FROM")
 	if err = cl.Mail(from); err != nil {
-		return err
+		return errMailUnavailable
 	}
 	if err = cl.Rcpt(email); err != nil {
 		return err
@@ -61,10 +71,21 @@ func (s *Server) send(email, body string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nSubject: TransferStation\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n", from, email, body); err != nil {
+	return submitMail(w, from, email, body)
+}
+
+// submitMail 写完正文再通过 Close 提交结束符并等待最终响应。正文写入失败时直接断开
+// 外层连接，不能再 Close 提交残缺内容。只有最终 4xx/5xx 能确定服务器拒绝了这封邮件。
+func submitMail(w io.WriteCloser, from, email, body string) error {
+	if _, err := fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nSubject: TransferStation\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n", from, email, body); err != nil {
 		return err
 	}
-	return w.Close()
+	err := w.Close()
+	var reply *textproto.Error
+	if err != nil && !(errors.As(err, &reply) && reply.Code >= 400 && reply.Code < 600) {
+		return errMailUnknown
+	}
+	return err
 }
 
 // validEmail 要求裸地址，禁止将显示名、额外地址或换行带入 SMTP 头。
@@ -111,6 +132,12 @@ func (s *Server) allow(ctx context.Context, k string, n, seconds int) error {
 		return fail(429, "操作过于频繁，请稍后再试")
 	}
 	return nil
+}
+
+// controlLimit 只用服务端固定动作和当前登录账号划分一分钟的预算。换型号、申请编号、
+// 关键词或登录会话均不能重置额度。共享同一部署密钥和 Redis 的实例共用计数。
+func (s *Server) controlLimit(c *gin.Context, action string, limit int) error {
+	return s.allow(c.Request.Context(), "control:"+action+":"+s.digest("rate-uid", fmt.Sprint(c.GetInt("uid"))), limit, 60)
 }
 
 // auth 验证码与邮箱一起做摘要，使用后在同一事务中删除，避免两个请求同时消费一条凭证。

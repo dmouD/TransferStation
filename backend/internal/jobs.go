@@ -1,14 +1,15 @@
-// 后台任务可重复执行，依靠资金事务的请求锁以及 Redis 邮件冷却时间避免重复扣款、反复发信。
+// 后台任务可重复执行。资金恢复使用请求锁，个人提醒使用数据库领取标记，运营告警使用 Redis 冷却。
 package station
 
 import (
 	"context"
 	"fmt"
-	"github.com/jackc/pgx/v5"
 	"log"
 	"os"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // recoverHolds 超过 7 分钟仍在途说明已越过网关超时；先转待核，满 30 分钟才释放。
@@ -38,22 +39,9 @@ func (s *Server) requestAlerts(ctx context.Context) (count, limit int, err error
 	return
 }
 
-// notify 低余额按一次跌破提醒，充值后重新启用。聚合告警每半小时最多一封，不包含提示词或用户密钥。
-func (s *Server) notify(ctx context.Context) error {
-	if _, err := s.db.Exec(ctx, "UPDATE users u SET reminded=false FROM wallets w WHERE u.id=w.uid AND u.reminded AND w.balance>=u.low_balance"); err != nil {
-		return err
-	}
-	rows, err := s.rows(ctx, "SELECT id,email FROM users JOIN wallets ON uid=id WHERE NOT reminded AND NOT banned AND balance<low_balance AND EXISTS(SELECT FROM wallet_transactions t WHERE t.uid=users.id AND amount>0) LIMIT 20")
-	if err != nil {
-		return err
-	}
-	for _, r := range rows {
-		if s.send(r["email"].(string), "您的账户余额已低于提醒阈值，请登录控制台查看。") == nil {
-			if _, err = s.db.Exec(ctx, "UPDATE users SET reminded=true WHERE id=$1", r["id"]); err != nil {
-				return err
-			}
-		}
-	}
+// sendOperationsAlert 聚合告警每半小时最多一封，不包含提示词或用户密钥。
+// 发送失败仍保留冷却，避免多个实例同时向异常的邮件服务重试。
+func (s *Server) sendOperationsAlert(ctx context.Context, send func(string, string) error) error {
 	addr := os.Getenv("ALERT_EMAIL")
 	if addr == "" {
 		return nil
@@ -72,8 +60,8 @@ func (s *Server) notify(ctx context.Context) error {
 		if e != nil {
 			return e
 		}
-		if ok {
-			return s.send(addr, fmt.Sprintf("近期异常请求 %d 条，钱包差异 %d 个，磁盘余量低于 10%% 为 %t，请检查运营后台与主机。", n, mismatches, disk))
+		if ok && ctx.Err() == nil {
+			return send(addr, fmt.Sprintf("近期异常请求 %d 条，钱包差异 %d 个，磁盘余量低于 10%% 为 %t，请检查运营后台与主机。", n, mismatches, disk))
 		}
 	}
 	return nil
@@ -81,13 +69,39 @@ func (s *Server) notify(ctx context.Context) error {
 
 // Jobs 启动时即恢复遗留冻结。只删除过期的明细和认证数据，财务流水、价格版本和日汇总长期保留。
 func (s *Server) Jobs(ctx context.Context) {
-	// 报价排期、低价邮件和冻结恢复各自运行。SMTP 较慢时不能推迟价格切换或资金核对。
+	s.runJobs(ctx, time.Minute, s.send)
+}
+
+// runJobs 将资金任务与两类通知分开调度。生产每分钟执行一轮，测试可以缩短周期并替换邮件投递。
+func (s *Server) runJobs(ctx context.Context, interval time.Duration, send func(string, string) error) {
+	// 报价排期、低价邮件和冻结恢复各自运行。慢 SMTP 不能推迟价格切换或资金核对。
 	// 先取消任务再由主进程关闭数据库，避免在事务中途释放连接池。
 	var workers sync.WaitGroup
 	workers.Go(func() { s.runListings(ctx) })
+	workers.Go(func() { s.runPriceFanout(ctx) })
 	workers.Go(func() { s.runPriceAlerts(ctx) })
+	// 单类通知串行执行，下一轮只在上一轮结束后开始。关停等待已提交的投递完成，
+	// 取消后不再领取新邮件。仅记录任务类型，错误可能包含收件人等隐私信息。
+	startNotification := func(name string, notify func(context.Context, func(string, string) error) error) {
+		workers.Go(func() {
+			tick := time.NewTicker(interval)
+			defer tick.Stop()
+			for ctx.Err() == nil {
+				if err := notify(ctx, send); err != nil && ctx.Err() == nil {
+					log.Printf("%s处理失败", name)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+				}
+			}
+		})
+	}
+	startNotification("低余额提醒", s.sendBalanceAlerts)
+	startNotification("运营告警", s.sendOperationsAlert)
 	defer workers.Wait()
-	tick := time.NewTicker(time.Minute)
+	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
 		if s.recoverHolds(ctx) != nil && ctx.Err() == nil {
@@ -98,9 +112,6 @@ func (s *Server) Jobs(ctx context.Context) {
 			if n, e := s.checkWallets(ctx, 0); e != nil || n != 0 {
 				log.Printf("每日钱包核验异常，差异数 %d", n)
 			}
-		}
-		if s.notify(ctx) != nil && ctx.Err() == nil {
-			log.Print("提醒发送失败")
 		}
 		_, err := s.db.Exec(ctx, `DELETE FROM sessions WHERE expires<now();DELETE FROM email_codes WHERE expires<now();
  DELETE FROM response_bindings WHERE created<now()-interval '30 days';

@@ -10,9 +10,118 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const enableMail = `{"enabled":true,"email":true,"revision":0}`
+
+// TestMailServiceOutage 在指定收件人之前公共连接出错时，两条队列都应停止本轮。
+// 第二个账号的资格和次数不动，首个账号按各自的冷却机制重排。
+func TestMailServiceOutage(t *testing.T) {
+	f := balanceFixture(t)
+	ctx := context.Background()
+	f.request("ada", enableMail, 200)
+	f.request("bob", enableMail, 200)
+	f.newPrice("north", 1000000, 1000000, true, false)
+	for _, deliver := range []func(context.Context, func(string, string) error) error{f.sendPriceAlerts, f.sendBalanceAlerts} {
+		calls := 0
+		if err := deliver(ctx, func(string, string) error { calls++; return errMailUnavailable }); !errors.Is(err, errMailUnavailable) || calls != 1 {
+			t.Fatalf("连接故障后应结束本轮，调用次数 %d，错误 %v", calls, err)
+		}
+	}
+	f.check("首个账号重排、后续账号可立即领取", `(SELECT attempts=1 AND next_attempt>now() FROM price_alert_inbox WHERE uid=2)
+ AND (SELECT attempts=0 AND next_attempt<=now() FROM price_alert_inbox WHERE uid=3)
+ AND (SELECT NOT reminded AND balance_notice_after>now() FROM users WHERE id=2)
+ AND (SELECT NOT reminded AND balance_notice_after<=now() FROM users WHERE id=3)`)
+}
+
+// TestPriceMailIsolation 同轮第一封失败后仍投递下一位。明确拒绝允许冷却后重试，
+// 接受结果不明的批次无论重复运行多少次都不能重新发送。
+func TestPriceMailIsolation(t *testing.T) {
+	for _, unknown := range []bool{false, true} {
+		name := "rejected"
+		if unknown {
+			name = "unknown"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newAlertFixture(t)
+			ctx := context.Background()
+			f.request("ada", enableMail, 200)
+			f.request("bob", enableMail, 200)
+			f.newPrice("north", 1000000, 1000000, true, false)
+			var attempted []string
+			err := f.sendPriceAlerts(ctx, func(to, _ string) error {
+				attempted = append(attempted, to)
+				if to == "ada@example.test" {
+					if unknown {
+						return errors.Join(errMailUnknown, errors.New("模拟回执丢失"))
+					}
+					return errors.New("模拟收件拒绝")
+				}
+				return nil
+			})
+			if err == nil || strings.Contains(err.Error(), "模拟") || strings.Join(attempted, ",") != "ada@example.test,bob@example.test" {
+				t.Fatalf("首封错误后应继续发下一封并返回脱敏错误，调用数 %d，错误 %v", len(attempted), err)
+			}
+			f.check("只有确定被拒绝的邮件可以重排", `(SELECT attempts=1 AND (next_attempt IS NULL)=$1 FROM price_alert_inbox WHERE uid=2)
+ AND (SELECT attempts=1 AND next_attempt IS NULL FROM price_alert_inbox WHERE uid=3)`, unknown)
+			f.exec("UPDATE price_alert_settings SET mail_after=now(); UPDATE price_alert_inbox SET next_attempt=now() WHERE next_attempt IS NOT NULL")
+			n := 0
+			if err = f.sendPriceAlerts(ctx, func(to, _ string) error {
+				if to != "ada@example.test" {
+					t.Error("已送达邮件被重发")
+				}
+				n++
+				return nil
+			}); err != nil || unknown && n != 0 || !unknown && n != 1 {
+				t.Fatalf("重试次数 %d，错误 %v", n, err)
+			}
+		})
+	}
+}
+
+// TestPriceMailCancellation 模拟领取后崩溃、租约易手、准备后有序关停。确认未发时退还次数，
+// 过期进程无法消费接手者的资格，发送前用户关闭提醒时也必须放弃领取。
+func TestPriceMailCancellation(t *testing.T) {
+	f := newAlertFixture(t)
+	ctx := context.Background()
+	f.request("ada", enableMail, 200)
+	f.newPrice("north", 1000000, 1000000, true, false)
+	old, err := f.claimPriceMail(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.check("领取不消费邮件，短租约内允许重启恢复", `(SELECT attempts=0 AND next_attempt IS NOT NULL FROM price_alert_inbox)
+ AND (SELECT mail_after>now() AND mail_after<=now()+interval '2 minutes' FROM price_alert_settings)`)
+	f.exec("UPDATE price_alert_settings SET mail_after=now()-interval '1 second'")
+	m, err := f.claimPriceMail(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(f.preparePriceMail(ctx, &old), pgx.ErrNoRows) {
+		t.Fatal("过期领取者消费了其他实例的邮件")
+	}
+	if err = f.preparePriceMail(ctx, &m); err != nil {
+		t.Fatal(err)
+	}
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err = f.submitPriceMail(stopped, m, func(string, string) error { t.Fatal("关停后仍调用了 SMTP"); return nil }); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	f.check("关停前确定未发，退还本次尝试和冷却", `(SELECT mail_after<=now() FROM price_alert_settings)
+ AND (SELECT attempts=0 AND next_attempt<=now() FROM price_alert_inbox)`)
+	m, err = f.claimPriceMail(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.request("ada", `{"enabled":true,"email":false,"revision":1}`, 200)
+	if !errors.Is(f.preparePriceMail(ctx, &m), pgx.ErrNoRows) {
+		t.Fatal("邮件已关闭，旧租约仍被接受")
+	}
+	f.check("退订后不消耗次数", "attempts=0 FROM price_alert_inbox")
+}
 
 // TestPriceAlertDigest 并发模拟多个投递实例。确认同一账号只收到一封摘要，SMTP 等待期间
 // 同一账号可以继续关闭提醒或发布新价，不占用报价和用户设置行锁。
