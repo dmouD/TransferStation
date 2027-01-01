@@ -14,21 +14,37 @@ services:
     volumes:
       - station-db:/var/lib/postgresql
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "station", "-d", "station"]
+      # 空卷初始化期间的临时实例只开本地套接字，须等正式 TCP 监听就绪。
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "station", "-d", "station"]
       interval: 5s
       timeout: 3s
       retries: 20
   cache:
     image: redis:8-alpine@sha256:21090af93f8324db2f0f0f4f38a7c60369d47d917e000c3423d89d2ae2883537
     restart: unless-stopped
+    # 入口使用 shell 从标准输入配置口令，显式选择镜像用户，不依赖入口脚本自动降权。
+    user: redis
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # 只有短期租约和限流计数，禁用 RDB/AOF。覆盖镜像的 /data 匿名卷，重启不沿用旧文件。
+    tmpfs:
+      - /data:ro,noexec,nosuid,nodev,size=1m,mode=0555
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD:?请填写 Redis 密码}
-    # 短期租约不得因内存淘汰提前失效。密码通过标准输入交给 Redis，避免出现在进程命令行。
-    command: ["sh","-ec","printf 'requirepass %s\\n' \"$$REDISCLI_AUTH\" | exec redis-server - --maxmemory 192mb --maxmemory-policy noeviction --save ''"]
+    # 短期租约不得因内存淘汰提前失效。exec 保证 Redis 直接接收容器的停止信号。
+    command:
+      - sh
+      - -ec
+      - |
+        exec redis-server - --maxmemory 192mb --maxmemory-policy noeviction --save '' --appendonly no <<EOF
+        requirepass $$REDISCLI_AUTH
+        EOF
     ports:
       - "127.0.0.1:${REDIS_PORT:-16379}:6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      # 只有通过认证的 PONG 才算就绪，错误响应即使进程退出码为零也不会放行。
+      test: ["CMD-SHELL", "test \"$$(redis-cli --raw ping)\" = PONG"]
       interval: 5s
       timeout: 3s
       retries: 20

@@ -57,6 +57,7 @@ umask 077
 tmp=$(mktemp -d)
 trap 'stop_backup_agents "$tmp"; rm -rf -- "$tmp"' EXIT
 mkdir "$tmp/bin" "$tmp/data" "$tmp/keys" "$tmp/recovery"
+export PROJECT_ROOT=$PWD
 export BACKUP_MODE=station BACKUP_DIR="$tmp/stage" STATION_ENV_FILE="$tmp/env"
 export DATA_DEST="$tmp/data" KEY_DEST="$tmp/keys" FIXTURE="$tmp"
 printf '虚构的配置\n' > "$STATION_ENV_FILE"
@@ -67,6 +68,7 @@ cat > "$tmp/bin/docker" <<'SH'
 #!/usr/bin/env bash
 set -eu
 echo docker >> "$FIXTURE/actions"
+[[ "$2" == --project-directory && "$3" == "$PROJECT_ROOT" && "$4" == --env-file && "$5" == "$FIXTURE/env" ]]
 case "$*" in
     *' pg_dump '*) cat "$FIXTURE/fixture.dump" ;;
     *' pg_restore --list') cmp "$FIXTURE/fixture.dump" - ;;
@@ -77,7 +79,7 @@ cat > "$tmp/bin/rsync" <<'SH'
 #!/usr/bin/env bash
 set -eu
 echo rsync >> "$FIXTURE/actions"
-[[ "$1" == -a && "$2" == -- && "$4" == "$FIXTURE/"* ]]
+[[ "$1" == -a && "$2" == -- && $(realpath -m -- "$4") == "$FIXTURE/"* ]]
 cp "$3" "$4"
 SH
 chmod +x "$tmp/bin/docker" "$tmp/bin/rsync"
@@ -103,6 +105,22 @@ reject_backup 非专用密钥环 GNUPGHOME=
 reject_backup 邮箱 DATA_RECIPIENT=data@example.test
 reject_backup 短标识 DATA_RECIPIENT="${DATA_RECIPIENT: -16}"
 reject_backup 同一接收者的不同大小写 KEY_RECIPIENT="${DATA_RECIPIENT,,}"
+reject_backup 同目录尾斜线 KEY_DEST="$DATA_DEST/"
+reject_backup 同目录相对路径 KEY_DEST="$DATA_DEST/subfolder/.."
+reject_backup 同远端目录 DATA_DEST='a@Vault.Example.test:/srv/backup/' KEY_DEST='b@vault.example.test:/srv/./backup'
+reject_backup 同远端模块 DATA_DEST='vault.example.test::archive/backup' KEY_DEST='rsync://vault.example.test/archive/backup/'
+if ln -s "$DATA_DEST" "$tmp/alias" 2>/dev/null && [[ -L $tmp/alias ]]; then
+    reject_backup 同目录符号链接 KEY_DEST="$tmp/alias"
+fi
+# 即使 combined 已配置必需材料，空的可选配置也必须在首次导出前发现。
+mkdir "$tmp/router"
+printf 'fixture' > "$tmp/router/workspace.db"
+printf 'fixture' > "$tmp/router/master.key"
+: > "$tmp/empty"
+reject_backup 空站点环境文件 STATION_ENV_FILE="$tmp/empty"
+reject_backup 空上游环境文件 BACKUP_MODE=combined ROUTER_DATA_DIR="$tmp/router" ROUTER_ENV_FILE="$tmp/empty"
+: > "$tmp/router/config.toml"
+reject_backup 空上游配置 BACKUP_MODE=combined ROUTER_DATA_DIR="$tmp/router"
 reject_backup 缺失的公钥 KEY_RECIPIENT=0123456789ABCDEF0123456789ABCDEF01234567
 subkey=$(gpg --no-options --batch --trust-model direct --with-colons --with-subkey-fingerprint --list-keys "$KEY_RECIPIENT" |
     awk -F: '$1=="sub" {subkey=1} $1=="fpr" && subkey {print $10}')
@@ -128,7 +146,12 @@ reject_backup 持有私钥的恢复环 GNUPGHOME="$tmp/offline-keys"
 
 # 用户配置里的额外接收者不能改变包归属。小写指纹须精确解析，成功后暂存目录须清空。
 echo "encrypt-to $KEY_RECIPIENT" > "$GNUPGHOME/gpg.conf"
-DATA_RECIPIENT="${DATA_RECIPIENT,,}" bash deploy/backup.sh
+# 从仓库外使用相对路径调用，以确认 Compose 使用项目配置，数据包和密钥包落在调用者指定目录。
+(
+    cd "$tmp"
+    DATA_RECIPIENT="${DATA_RECIPIENT,,}" DATA_DEST=./data KEY_DEST=keys STATION_ENV_FILE=env BACKUP_DIR=stage \
+        bash "$PROJECT_ROOT/deploy/backup.sh"
+)
 # 导入本次演练专属的吊销证书。第二轮必须在导出前停止，第一轮的两个包仍可恢复。
 : > "$tmp/actions"
 sed -n '/^:-----BEGIN PGP PUBLIC KEY BLOCK-----/,$ { s/^://; p; }' "$tmp/offline-keys/openpgp-revocs.d/$KEY_RECIPIENT.rev" |

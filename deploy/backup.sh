@@ -5,7 +5,9 @@
 # GNUPGHOME 只存离线核实过用途的公钥。运维按手册在专用环设置直接信任，脚本绝不自动授信。
 set -euo pipefail
 umask 077
-cd "$(dirname "$0")/.."
+# 外部配置的相对路径均相对调用目录。只给 Compose 指定项目根目录，避免定时任务从其他
+# 目录运行时，导出或传输与人工核对不同的文件。省略 STATION_ENV_FILE 才使用项目根 .env。
+root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 : "${BACKUP_DIR:?指定备份暂存目录}"
 : "${GNUPGHOME:?指定备份专用 GPG 公钥目录}"
 : "${DATA_RECIPIENT:?指定数据库加密公钥指纹}" "${KEY_RECIPIENT:?指定密钥加密公钥指纹}"
@@ -13,7 +15,39 @@ cd "$(dirname "$0")/.."
 [[ "$GNUPGHOME" = /* && -d "$GNUPGHOME" ]] || { echo "GNUPGHOME 须是已有公钥目录的绝对路径" >&2; exit 1; }
 DATA_RECIPIENT=${DATA_RECIPIENT^^}
 KEY_RECIPIENT=${KEY_RECIPIENT^^}
-[[ "$DATA_RECIPIENT" != "$KEY_RECIPIENT" && "$DATA_DEST" != "$KEY_DEST" ]] || { echo "备份与主密钥须分离保管" >&2; exit 1; }
+
+# destination_id 只生成比对标识，不改写真实 rsync 目标。解析本机符号链接，远端仅做
+# 主机名和路径的词法规范化，无法判断远端别名、挂载及权限，仍需两个保管角色独立核实。
+destination_id() {
+    local value=$1 host path identity=""
+    if [[ $value =~ ^rsync://([^@/]+@)?([^/]+)/(.*)$ ]]; then
+        host=${BASH_REMATCH[2]}
+        path=${BASH_REMATCH[3]}
+        identity=daemon
+    elif [[ $value =~ ^([^@:/]+@)?(\[[^]]+\]|[^/:]+)(::?)(.*)$ ]]; then
+        host=${BASH_REMATCH[2]}
+        path=${BASH_REMATCH[4]}
+        if [[ ${BASH_REMATCH[3]} == :: ]]; then
+            identity=daemon
+        elif [[ $path == /* ]]; then
+            # 同一主机上的绝对目录不因 SSH 登录账号不同而天然隔离。
+            identity=ssh
+        else
+            identity="home:${BASH_REMATCH[1]}"
+        fi
+    else
+        path=$(realpath -m -- "$value") || return 1
+        printf 'local:%s\n' "$path"
+        return
+    fi
+    [[ -n $path ]] || { echo "请填写完整的远端备份目录" >&2; return 1; }
+    host=${host,,}
+    path=$(realpath -ms -- "/$path") || return 1
+    printf '%s:%s:%s\n' "$identity" "${host%.}" "$path"
+}
+data_target=$(destination_id "$DATA_DEST")
+key_target=$(destination_id "$KEY_DEST")
+[[ "$DATA_RECIPIENT" != "$KEY_RECIPIENT" && "$data_target" != "$key_target" ]] || { echo "备份与主密钥须分离保管" >&2; exit 1; }
 
 # 禁用个人配置里可能附加的加密接收者和网络寻钥。direct 仅使用管理员在本环中
 # 对指定主钥确认的有效性，不从其他用户签名推导信任，也不改变其他密钥环。
@@ -41,26 +75,36 @@ if ! "${gpg_cmd[@]}" --with-colons --list-secret-keys | awk -F: '$1 == "sec" { f
 fi
 check_recipient 数据包 "$DATA_RECIPIENT"
 check_recipient 密钥包 "$KEY_RECIPIENT"
-src="${STATION_ENV_FILE:-.env}"
-test -s "$src"
+# check_source 在首次导出前检查所有选择纳入恢复包的文件。拒绝空文件、目录和失效链接，
+# 日志只说明角色，不输出配置值或实际文件名。
+check_source() {
+    [[ -f $2 && -s $2 && -r $2 ]] || { echo "缺少可读且非空的 $1 文件" >&2; exit 1; }
+}
+src="${STATION_ENV_FILE:-$root/.env}"
+check_source STATION_ENV_FILE "$src"
+src=$(realpath -e -- "$src")
 # 不根据路径是否存在自动推测模式。避免兼容部署误删变量后产出缺少上游私有数据的成功备份。
 mode="${BACKUP_MODE:-combined}"
 case "$mode" in
     combined)
         : "${ROUTER_DATA_DIR:?指定 RouterAPI 数据目录，纯独立部署使用 BACKUP_MODE=station}"
-        test -s "$ROUTER_DATA_DIR/workspace.db"
+        check_source workspace.db "$ROUTER_DATA_DIR/workspace.db"
         master="${ROUTER_MASTER_FILE:-$ROUTER_DATA_DIR/master.key}"
-        test -s "$master"
+        check_source ROUTER_MASTER_FILE "$master"
+        config="$ROUTER_DATA_DIR/config.toml"
+        if [[ -e $config || -L $config ]]; then check_source config.toml "$config"; else config=""; fi
+        if [[ -n ${ROUTER_ENV_FILE:-} ]]; then check_source ROUTER_ENV_FILE "$ROUTER_ENV_FILE"; fi
         ;;
     station) ;;
     *) echo "BACKUP_MODE 只能是 station 或 combined" >&2; exit 1 ;;
 esac
-mkdir -p "$BACKUP_DIR"
-tmp=$(mktemp -d "$BACKUP_DIR/.stage.XXXXXXXX")
+mkdir -p -- "$BACKUP_DIR"
+tmp=$(mktemp -d -- "$BACKUP_DIR/.stage.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
-docker compose --env-file "$src" exec -T db pg_dump -U station -d station -Fc > "$tmp/station.dump"
-docker compose --env-file "$src" exec -T db pg_restore --list < "$tmp/station.dump" >/dev/null
+db=(docker compose --project-directory "$root" --env-file "$src" exec -T db)
+"${db[@]}" pg_dump -U station -d station -Fc > "$tmp/station.dump"
+"${db[@]}" pg_restore --list < "$tmp/station.dump" >/dev/null
 mkdir "$tmp/secrets"
 cp "$src" "$tmp/secrets/station.env"
 files=(station.dump)
@@ -78,9 +122,9 @@ target.close()
 source.close()
 PY
     files+=(workspace.db)
-    cp "$master" "$tmp/secrets/master.key"
-    if [[ -f "$ROUTER_DATA_DIR/config.toml" ]]; then cp "$ROUTER_DATA_DIR/config.toml" "$tmp/secrets/"; fi
-    if [[ -n "${ROUTER_ENV_FILE:-}" ]]; then cp "$ROUTER_ENV_FILE" "$tmp/secrets/router.env"; fi
+    cp -- "$master" "$tmp/secrets/master.key"
+    if [[ -n $config ]]; then cp -- "$config" "$tmp/secrets/config.toml"; fi
+    if [[ -n "${ROUTER_ENV_FILE:-}" ]]; then cp -- "$ROUTER_ENV_FILE" "$tmp/secrets/router.env"; fi
 fi
 # 两个包均先完成加密再同步。任一失败返回非零，定时任务应监测退出码，禁止自动删除上一批备份。
 tar -C "$tmp" -cf - "${files[@]}" | "${gpg_cmd[@]}" --encrypt -r "$DATA_RECIPIENT" -o "$tmp/$stamp-data.tar.gpg"
