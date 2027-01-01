@@ -189,13 +189,15 @@ const chartCount = new Intl.NumberFormat("zh-CN", {
   useGrouping: false,
 });
 
-/** 客户首页全部统计来自同一次会话查询，日趋势只使用服务端计数，零用量时不绘制假柱。 */
+/** 客户首页统计来自同一次会话查询。结算和退款并不增加请求数，明细跟随工作区刷新序号重读。 */
 function Overview({
   profile,
   edit,
+  revision,
 }: {
   profile: Profile;
   edit: (a: Action) => void;
+  revision: number;
 }) {
   // 图表只切换已加载的展示维度。柱体与数值共享 0 到 1 的比例，
   // 只动画缩放与平移，切换指标时不逐帧改变图表高度或挤动下方明细。
@@ -286,7 +288,7 @@ function Overview({
       <Records
         table="requests"
         admin={false}
-        revision={today.calls}
+        revision={revision}
         edit={edit}
         heading={<h3>调用明细</h3>}
       />
@@ -299,16 +301,28 @@ function Summary({ revision }: { revision: number }) {
   const [data, setData] = useState<Row>();
   const { message } = App.useApp();
   const [checking, setChecking] = useState(false);
-  // 核账只读资金和流水，后台记录执行结果。重复点击不会修正或覆盖资金。
+  const pending = useRef(false);
+  const active = useRef(true);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  // 核账只读资金和流水，后台会写入核对结果。同步挡住重复提交，离页时只丢弃回执，不重放核对。
   async function check() {
+    if (!active.current || pending.current) return;
+    pending.current = true;
     setChecking(true);
     try {
       const row = await api("admin/check", {});
-      setData((old) => ({ ...old, mismatches: row.mismatches }));
+      if (active.current)
+        setData((old) => ({ ...old, mismatches: row.mismatches }));
     } catch (e) {
-      message.error((e as Error).message);
+      if (active.current) message.error((e as Error).message);
     } finally {
-      setChecking(false);
+      pending.current = false;
+      if (active.current) setChecking(false);
     }
   }
   useEffect(() => {
@@ -626,7 +640,7 @@ function Dashboard({
             <Alert type="info" title={info.settings.announcement} />
           )}
           {table === "overview" ? (
-            <Overview profile={profile} edit={edit} />
+            <Overview profile={profile} edit={edit} revision={revision} />
           ) : table === "summary" ? (
             <Summary revision={revision} />
           ) : admin && table === "routes" ? (
@@ -738,6 +752,7 @@ function Dashboard({
                       <a href="#admin/routes">上游调度</a>。
                     </>
                   }
+                  description="全局暂停期间保留待审核提案和已审核排期，冻结发布。恢复后按原定时间重新核对，符合条件且已到期的报价会发布。代运营报价恢复可售后才与上次实际可售的同规格报价比较，同一版本只提醒一次。"
                   type="info"
                 />
               )}
@@ -854,13 +869,18 @@ function Site({
   useLayoutEffect(() => {
     window.scrollTo(0, 0);
   }, [route]);
+  // 顶栏和抽屉共用同一退出请求。失败后允许重试，成功后保持锁定直到离开账户页。
+  const loggingOut = useRef(false);
   const logout = async () => {
+    if (loggingOut.current) return;
+    loggingOut.current = true;
     try {
       await api("account/logout", {});
       active.current?.abort();
       setProfile(null);
       location.assign("/");
     } catch (e) {
+      loggingOut.current = false;
       message.error((e as Error).message);
     }
   };

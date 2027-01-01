@@ -12,7 +12,7 @@ import {
   Store,
   Tags,
 } from "lucide-react";
-import { timedApi } from "./api";
+import { recordPagination, timedApi } from "./api";
 import "./merchantAccess.css";
 
 /** 当前授权以申请编号区分代次。active 只表示商家启用且授权池已登记，不能据此推断推理可用性。 */
@@ -324,6 +324,7 @@ function ReviewQueue({
 }) {
   const pools = data.pools ?? [];
   const available = pools.some((pool) => !pool.bound);
+  const paging = recordPagination(page, data.more);
   return (
     <>
       <div className="maRow">
@@ -432,12 +433,17 @@ function ReviewQueue({
           />
           第 {page} 页
           <Button
-            disabled={!data.more}
+            disabled={!paging.canAdvance}
             onClick={() => change(status, page + 1)}
             aria-label="下一页申请"
             icon={<ChevronRight size={16} />}
           />
         </div>
+      )}
+      {paging.notice && (
+        <p role="status" className="maWarning">
+          {paging.notice}
+        </p>
       )}
     </>
   );
@@ -463,7 +469,8 @@ function AccessDialog({
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  // 每次打开确认框只允许发出一次写请求。离页取消浏览器等待，迟到的 401 不应影响新会话。
+  const [limited, setLimited] = useState(false);
+  // 每次确认只能有一个写请求在途。离页取消浏览器等待，迟到的 401 不应影响新会话。
   // 取消等待不能证明服务端未提交。超时、冲突或回执异常时只提供重新读取入口。
   const submitted = useRef<AbortController | null>(null);
   useEffect(() => () => submitted.current?.abort(), []);
@@ -481,6 +488,7 @@ function AccessDialog({
     if (submitted.current || disabled || error) return;
     const controller = new AbortController();
     submitted.current = controller;
+    setLimited(false);
     setBusy(true);
     let body: object;
     if (action === "apply") {
@@ -520,6 +528,12 @@ function AccessDialog({
       if (controller.signal.aborted) return;
       setBusy(false);
       const status = (err as { status?: number }).status;
+      // 仅明确限流时解除提交锁，保留本页确认信息，让用户稍后自行重试。
+      if (status === 429) {
+        submitted.current = null;
+        setLimited(true);
+        return;
+      }
       setError(
         status && status >= 400 && status < 500 && err instanceof Error
           ? err.message
@@ -638,6 +652,11 @@ function AccessDialog({
             </>
           )}
         </fieldset>
+        {limited && (
+          <p role="alert" className="maWarning">
+            操作过于频繁，当前内容已保留，请稍后手动重试。
+          </p>
+        )}
         {error && (
           <p role="alert" className="maWarning">
             {error}。请重新读取入驻状态。

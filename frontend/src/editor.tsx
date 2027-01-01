@@ -1,6 +1,7 @@
 /** 业务表单使用字段清单，避免把管理视图里只读的成本、用户身份或历史状态原样提交给后端。 */
 import { useRef, useState } from "react";
 import {
+  Alert,
   App,
   Button,
   Form,
@@ -78,6 +79,7 @@ export function Editor({
 }) {
   const [busy, setBusy] = useState(false),
     [secret, setSecret] = useState("");
+  const [stale, setStale] = useState(false);
   // 表单完成校验后可能在同一次渲染前再次提交。成功后保持锁定直到关闭，避免重复发码或建钥。
   const submitting = useRef(false);
   const { message } = App.useApp();
@@ -184,7 +186,17 @@ export function Editor({
       }
       refresh();
     } catch (e) {
-      submitting.current = false;
+      const conflict = (e as { status?: number }).status === 409;
+      // 409 后只重读工作区，不替换草稿里的版本号。旧版权限、报价或仅靠确认的操作
+      // 必须从最新列表重新打开，回车也不能重放。兑换码等可纠正的输入仍允许用户手动修改。
+      const reopen =
+        conflict &&
+        (action.path === "account/key-models" ||
+          action.path === "admin/offer" ||
+          (!action.fields.length && !action.modelScope));
+      submitting.current = reopen;
+      setStale(reopen);
+      if (conflict) refresh();
       message.error((e as Error).message);
     } finally {
       setBusy(false);
@@ -214,6 +226,12 @@ export function Editor({
       keyboard={!busy}
     >
       {action.description && <p>{action.description}</p>}
+      {stale && (
+        <Alert
+          type="warning"
+          title="已请求刷新列表，当前草稿仅供核对。请关闭后从最新记录重新打开。"
+        />
+      )}
       <Form
         form={editor}
         layout="vertical"
@@ -346,6 +364,7 @@ export function Editor({
           <Button
             htmlType="submit"
             loading={busy}
+            disabled={stale}
             type="primary"
             danger={action.danger}
           >

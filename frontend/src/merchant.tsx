@@ -49,6 +49,8 @@ export type Offer = Row & {
 export interface MarketData {
   providers: Provider[];
   offers: Offer[];
+  /** 仅运营目录返回。全局暂停时仍可维护报价，恢复可售后才参与提醒比较。 */
+  channel_active?: boolean;
   configured?: string[];
   models?: { model: string; active: boolean }[];
 }

@@ -113,13 +113,19 @@ export function Playground({
     }
     return secret;
   }
+  /** 模型范围和选路策略只属于刚查询的密钥，更换或清空密钥时必须一起清除。 */
+  function clearCatalog() {
+    setAllowed(undefined);
+    setMarket(false);
+    setStrategy(undefined);
+    setNotice("");
+  }
   async function send() {
     if (current.current || !valid || !input.trim()) return;
     const secret = readKey();
     if (!secret) return;
     key.current!.value = "";
-    setAllowed(undefined);
-    setNotice("");
+    clearCatalog();
     const controller = new AbortController();
     current.current = controller;
     setAnswer(undefined);
@@ -217,12 +223,7 @@ export function Playground({
               disabled={busy || checking}
               autoComplete="off"
               spellCheck={false}
-              onChange={() => {
-                setAllowed(undefined);
-                setMarket(false);
-                setStrategy(undefined);
-                setNotice("");
-              }}
+              onChange={clearCatalog}
             />
           </label>
           <Button
@@ -338,10 +339,7 @@ export function Playground({
               setId("");
               setSentProtocol(undefined);
               setAnswer(undefined);
-              setAllowed(undefined);
-              setMarket(false);
-              setStrategy(undefined);
-              setNotice("");
+              clearCatalog();
               key.current!.value = "";
             }}
           >

@@ -1,5 +1,5 @@
 /** 只拦截本机查询并返回虚构数据，验证切换期间的焦点、字段销毁和列表隔离。 */
-import { test, expect } from "@playwright/test";
+import { test, expect, type Route } from "@playwright/test";
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/public", (route) =>
@@ -138,6 +138,99 @@ test("窄屏发码后遮罩和 Esc 保留整批兑换码，键盘确认后清除
   await dialog.getByRole("button", { name: "我已保存" }).press("Enter");
   await expect(page.locator("textarea[readonly]")).toHaveCount(0);
   expect(writes).toBe(1);
+});
+
+test("验证码发送中不提交注册，登录和发码明确失败后可重试", async ({ page }) => {
+  let sent = 0,
+    registered = 0,
+    logins = 0;
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/auth/code", async (route) => {
+    sent++;
+    await blocked;
+    await route.fulfill({
+      status: 429,
+      json: { error: { message: "发码请稍后再试" } },
+    });
+  });
+  await page.route("**/api/auth/register", (route) => {
+    registered++;
+    return route.fulfill({
+      status: 400,
+      json: { error: { message: "意外注册" } },
+    });
+  });
+  await page.route("**/api/auth/login", (route) =>
+    route.fulfill({
+      status: 401,
+      json: { error: { message: "模拟登录失败 " + ++logins } },
+    }),
+  );
+  await page.goto("/app/#register");
+  const dialog = page.getByRole("dialog");
+  const submit = dialog.locator("button[type=submit]");
+  const send = dialog.getByRole("button", { name: "发送验证码" });
+  await dialog.locator("#email").fill("demo@example.test");
+  await dialog.locator("#password").fill("模拟测试");
+  await dialog.locator("#code").fill("123456");
+  try {
+    await send.evaluate((b: HTMLButtonElement) => {
+      b.click();
+      b.click();
+    });
+    await expect.poll(() => sent).toBe(1);
+    await expect(submit).toBeDisabled();
+    await dialog
+      .locator("form")
+      .evaluate((form: HTMLFormElement) => form.requestSubmit());
+  } finally {
+    release();
+  }
+  await expect(page.getByText("发码请稍后再试")).toBeVisible();
+  await expect(submit).toBeEnabled();
+  await send.click();
+  await expect.poll(() => sent).toBe(2);
+  expect(registered).toBe(0);
+  await dialog.getByText("返回登录").click();
+  await expect(dialog.getByRole("heading", { name: "登录" })).toBeVisible();
+  await dialog.locator("#email").fill("demo@example.test");
+  await dialog.locator("#password").fill("模拟测试");
+  await dialog.locator("form").evaluate((form: HTMLFormElement) => {
+    form.requestSubmit();
+    form.requestSubmit();
+  });
+  await expect(page.getByText("模拟登录失败 1")).toBeVisible();
+  expect(logins).toBe(1);
+  await submit.click();
+  await expect(page.getByText("模拟登录失败 2")).toBeVisible();
+  expect(logins).toBe(2);
+});
+
+test("发码后修改邮箱时丢弃旧邮箱的本机验证码", async ({ page }) => {
+  await page.route("**/api/me", (r) => r.fulfill({ status: 401, json: {} }));
+  // 暂存旧请求，直到输入框显示新邮箱后才模拟本机邮件替身的回执。
+  let hold!: (route: Route) => void;
+  const pending = new Promise<Route>((resolve) => {
+    hold = resolve;
+  });
+  await page.route("**/api/auth/code", hold);
+  await page.goto("/app/#reset");
+  const dialog = page.getByRole("dialog");
+  const email = dialog.locator("#email");
+  await email.fill("first@example.test");
+  await dialog.getByRole("button", { name: "发送验证码" }).click();
+  const request = await pending;
+  await email.fill("second@example.test");
+  await request.fulfill({ json: { local_code: "123456" } });
+  await expect(dialog.locator("button[type=submit]")).toBeEnabled();
+  await expect(dialog.locator("#code")).toHaveValue("");
+  await expect(page.getByText("本机验证码已填入")).toHaveCount(0);
 });
 
 test("账户切换保留弹窗，收起动态码立即移除字段，跟随系统减少动效", async ({

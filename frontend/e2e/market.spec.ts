@@ -139,7 +139,7 @@ test("目录失败可重试，退订失败不隐藏商家，失效的上架价�
     loads++;
     if (loads === 1) return route.fulfill({ status: 503, json: {} });
     return route.fulfill({
-      json: loads === 2 ? { providers, offers } : { providers: [], offers: [] },
+      json: loads <= 3 ? { providers, offers } : { providers: [], offers: [] },
     });
   });
   await page.route("**/api/subscriptions", (route) => {
@@ -161,6 +161,8 @@ test("目录失败可重试，退订失败不隐藏商家，失效的上架价�
   const modal = page.getByRole("dialog");
   await modal.locator("button[type=submit]").click();
   await expect(page.getByText("订阅更新失败")).toBeVisible();
+  // 收到 409 后重新拉取权威订阅状态，不能自行假设已退订或自动发第二次写入。
+  await expect.poll(() => loads).toBe(3);
   await modal.getByRole("button", { name: "取消", exact: true }).click();
   await expect(north).toContainText("已订阅");
   await page.getByRole("button", { name: "刷新工作区" }).click();

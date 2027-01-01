@@ -60,6 +60,51 @@ async function prepare(page: Page, admin = false) {
   return unexpected;
 }
 
+test("入驻申请限流保留商家资料，客户手动重试后才重新读取", async ({ page }) => {
+  const unexpected = await prepare(page);
+  let reads = 0;
+  const writes: unknown[] = [];
+  await page.route("**/api/merchant/access", (route) => {
+    reads++;
+    return route.fulfill({
+      json: {
+        applications: writes.length === 2 ? [application] : [],
+        can_apply: writes.length < 2,
+        access: null,
+      },
+    });
+  });
+  await page.route("**/api/merchant/apply", (route) => {
+    writes.push(route.request().postDataJSON());
+    return route.fulfill(
+      writes.length === 1
+        ? {
+            status: 429,
+            json: { error: { message: "操作过于频繁，请稍后再试" } },
+          }
+        : { json: { ok: true } },
+    );
+  });
+  await page.goto("/app/#merchant");
+  const panel = page.getByRole("region", { name: "入驻管理" });
+  await panel.getByLabel("商家名称").fill(application.name);
+  await panel.getByLabel("业务说明").fill(application.description);
+  await panel.getByRole("checkbox", { name: /商业使用授权/ }).check();
+  await panel.getByRole("button", { name: "提交申请" }).click();
+  const dialog = page.getByRole("dialog");
+  const submit = dialog.getByRole("button", { name: "确认提交" });
+  await submit.click();
+  await expect(dialog.getByRole("alert")).toContainText("过于频繁");
+  await expect(dialog).toContainText(application.description);
+  await expect(submit).toBeEnabled();
+  expect([reads, writes.length]).toEqual([1, 1]);
+  await submit.click();
+  await expect(panel).toContainText("待审核");
+  expect(writes).toEqual([writes[0], writes[0]]);
+  expect(reads).toBe(2);
+  expect(unexpected).toEqual([]);
+});
+
 test("普通客户核对授权后提交，重复点击只写一次，可撤回并重新申请", async ({
   page,
 }) => {
@@ -374,6 +419,7 @@ test("新登记只提交池编号，操作结果不明时重新读取服务端�
   await expect(modal.getByRole("alert")).toContainText("结果待确认");
   await modal.getByRole("button", { name: "重新读取" }).click();
   await expect(page.getByText(/本页已无申请/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "下一页申请" })).toBeDisabled();
   await page.getByRole("button", { name: "上一页申请" }).click();
   await expect(page.getByRole("article")).toContainText("#10");
   expect(writes).toEqual([{ id: 27, provider: "fresh" }]);

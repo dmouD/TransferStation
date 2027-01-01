@@ -76,6 +76,9 @@ test("站内先开启才能自选邮件，键盘关闭站内会同时撤销邮�
   await expect(page.getByText("站内提醒尚未开启")).toBeVisible();
   await expect(mail).toBeDisabled();
   await expect(station).not.toBeChecked();
+  await expect(page.getByText(/上次实际可售的同规格报价/)).toContainText(
+    "同一版本只提醒一次",
+  );
   await expect(
     page.getByRole("link", { name: "浏览模型广场" }),
   ).toHaveAttribute("href", "/models/");

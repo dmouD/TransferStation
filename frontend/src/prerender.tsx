@@ -122,10 +122,11 @@ export function renderPages(
       urls.map((url) => "<url><loc>" + url + "</loc></url>").join("\n") +
       "\n</urlset>\n",
   );
-  // 允许抓取 /app/ 的 noindex 声明。鉴权和用户隔离仍完全由后端负责。
+  // 仅精确放行首页和模型广场使用的两种公开查询，继续允许抓取 /app/ 的 noindex 声明。
+  // 其他查询参数和路径仍匹配 /api/ 禁止规则，鉴权和用户隔离完全由后端负责。
   output.set(
     "robots.txt",
-    "User-agent: *\nAllow: /api/public$\nDisallow: /api/\nDisallow: /v1/\nSitemap: " +
+    "User-agent: *\nAllow: /api/public$\nAllow: /api/public?showcase=1$\nDisallow: /api/\nDisallow: /v1/\nSitemap: " +
       origin +
       "/sitemap.xml\n",
   );

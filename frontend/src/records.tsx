@@ -1,8 +1,22 @@
 /** 客户与管理视图共用分页组件。每次切换视图清除旧结果，服务端负责租户隔离和管理鉴权。 */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { App, Button, Input, Spin } from "antd";
+import { useUpstreamCheck } from "./upstreamCheck";
 import { ChevronLeft, ChevronRight, Plus, RefreshCw } from "lucide-react";
-import { api, decimal, money, type Page, type Row } from "./api";
+import {
+  api,
+  decimal,
+  money,
+  recordPagination,
+  type Page,
+  type Row,
+} from "./api";
 import { CSVImport, reconciliation } from "./reconcile";
 import { CopyButton } from "./common";
 import { readRouting, reasonText, strategyText } from "./routing";
@@ -175,7 +189,13 @@ function cell(key: string, value: Row[string], table: string) {
     ].includes(key)
   )
     return decimal(value);
-  if (typeof value === "string" && value.length > 21 && key !== "email")
+  // 系统设置是单条详情，站点公告应保留全文。
+  if (
+    table !== "settings" &&
+    typeof value === "string" &&
+    value.length > 21 &&
+    key !== "email"
+  )
     return (
       <span className="clip" title={value}>
         {value.slice(0, 15)}…<CopyButton text={value} />
@@ -374,7 +394,9 @@ function actions(table: string, admin: boolean, r: Row): Action[] {
         {
           title: r.active ? "暂停服务" : "恢复服务",
           path: "admin/channel",
-          description: "变更所有模型的新请求接入状态。",
+          description: r.active
+            ? "暂停所有模型的新请求和报价发布，保留待审核提案和已审核排期。恢复后按原定时间重新核对。"
+            : "恢复所有模型的新请求。已有排期按原定时间重新核对，已到期且仍符合条件的报价将发布。暂停期间录入的代运营报价恢复可售后才会参与低价提醒。",
           extra: { active: !r.active },
           fields: [],
         },
@@ -494,6 +516,19 @@ function keyCell(column: string, row: Row) {
   }
 }
 
+/** 连接检测只读取上游目录。弹窗归当前管理员页面所有，离页、换号或刷新时一并销毁。 */
+function ChannelCheck() {
+  const { checking, verify, directory } = useUpstreamCheck();
+  return (
+    <>
+      <Button onClick={() => verify()} loading={checking !== undefined}>
+        测试上游连接
+      </Button>
+      {directory}
+    </>
+  );
+}
+
 /** Records 在组件卸载时取消旧查询，禁止较慢的上一页请求覆盖当前页。 */
 export function Records({
   table,
@@ -521,11 +556,23 @@ export function Records({
     [query, setQuery] = useState(
       /^req_[\w-]{1,100}$/.test(requestId) ? requestId : "",
     ),
-    [result, setResult] = useState<{ path: string; data?: Page }>(),
-    [tick, setTick] = useState(0),
-    [loading, setLoading] = useState(true);
+    [result, setResult] = useState<{
+      path: string;
+      version: string;
+      data?: Page;
+    }>(),
+    [tick, setTick] = useState(0);
   const { message, modal } = App.useApp();
   const results = useRef<HTMLDivElement>(null);
+  // 报价详情也属于当前身份和当前记录，刷新或离页时主动销毁全局弹窗。
+  const pricing = useRef<ReturnType<typeof modal.info> | null>(null);
+  useLayoutEffect(
+    () => () => {
+      pricing.current?.destroy();
+      pricing.current = null;
+    },
+    [revision, tick],
+  );
 
   /** 翻页与搜索在发起查询前记下可见高度。仅在等待期间用于占位，避免分页按钮随旧表格消失而跳动。 */
   function changePage(nextPage: number, search = query) {
@@ -533,29 +580,29 @@ export function Records({
     if (box) box.style.setProperty("--records-height", box.offsetHeight + "px");
     setPage(nextPage);
     setQuery(search);
+    // 连续搜索后返回同一条件也属于新查询，旧结果不能在重新读取期间恢复可操作状态。
+    setTick((n) => n + 1);
   }
   // 换页或搜索立即移除旧结果。同一查询刷新时保留表格尺寸，暂停行操作，
   // 避免加载指示延迟出现的间隙仍能提交旧行的额度、退款等操作。
   const path = `${admin ? "admin/" : ""}data/${table}?page=${page}${exact.size ? "&" + exact : ""}&q=${encodeURIComponent(query)}`;
+  const version = revision + "/" + tick;
   const data = result?.path === path ? result.data : undefined;
-  const busy = loading || result?.path !== path;
+  const busy = result?.path !== path || result.version !== version;
+  const paging = recordPagination(page, data?.more, "search");
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
     api<Page>(path, undefined, controller.signal)
       .then((data) => {
-        if (!controller.signal.aborted) setResult({ path, data });
+        if (!controller.signal.aborted) setResult({ path, version, data });
       })
       .catch((e) => {
         if (controller.signal.aborted) return;
-        setResult({ path });
+        setResult({ path, version });
         message.error(e.message);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [path, revision, tick, message]);
+  }, [path, version, message]);
   const customerKeys = !admin && table === "keys",
     customerRequests = !admin && table === "requests";
   const rows = data?.items || [],
@@ -589,7 +636,8 @@ export function Records({
       ["结算状态", states[String(row.state)] || row.state],
       ["已结算消费", counted ? money(row.fee) : "—"],
     ];
-    modal.info({
+    pricing.current?.destroy();
+    pricing.current = modal.info({
       title: "报价版本 #" + row.price_id,
       okText: "关闭",
       content: (
@@ -612,17 +660,6 @@ export function Records({
         </div>
       ),
     });
-  }
-  async function check() {
-    try {
-      const x = await api<{ models: string[] }>("admin/health", {});
-      modal.info({
-        title: "上游连接成功",
-        content: x.models.join("、") || "暂无可用模型",
-      });
-    } catch (e) {
-      message.error((e as Error).message);
-    }
   }
   const single = ["settings", "channel"].includes(table);
   return (
@@ -656,10 +693,10 @@ export function Records({
         <Button
           aria-label="刷新数据"
           icon={<RefreshCw size={15} />}
-          onClick={() => setTick(tick + 1)}
+          onClick={() => setTick((n) => n + 1)}
         />
         {table === "reconcile" && <CSVImport edit={edit} />}
-        {table === "channel" && <Button onClick={check}>测试上游连接</Button>}
+        {admin && table === "channel" && <ChannelCheck key={version} />}
         {tools(table, admin).map((a) => (
           <Button
             icon={<Plus size={15} />}
@@ -690,7 +727,7 @@ export function Records({
                   .map((c) => (
                     <div key={c}>
                       <dt>{labels[c]}</dt>
-                      <dd>{String(rows[0][c] || "—")}</dd>
+                      <dd>{cell(c, rows[0][c], table)}</dd>
                     </div>
                   ))}
               </dl>
@@ -780,11 +817,16 @@ export function Records({
           第 {page} 页
           <Button
             aria-label="下一页"
-            disabled={busy || !data?.more}
+            disabled={busy || !paging.canAdvance}
             onClick={() => changePage(page + 1)}
             icon={<ChevronRight size={15} />}
           />
         </div>
+      )}
+      {!single && paging.notice && (
+        <p className="note" role="status">
+          {paging.notice}
+        </p>
       )}
     </section>
   );

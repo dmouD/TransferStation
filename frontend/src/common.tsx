@@ -1,5 +1,5 @@
 /** 公共 UI。复制按钮只在用户操作时才写剪贴板，敏感值由父组件控制生命周期。 */
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { App, Button } from "antd";
 import { Check, Copy, Moon, Sun } from "lucide-react";
 
@@ -25,17 +25,31 @@ export function ThemeButton({
 export function CopyButton({ text }: { text: string }) {
   const { message } = App.useApp();
   const [done, setDone] = useState(false);
+  const attempt = useRef(0);
+  const timer = useRef<number | undefined>(undefined);
+  // 剪贴板写入不能取消。切换文本或关闭一次性凭证后，迟到的结果和旧计时器都应失效。
+  useLayoutEffect(() => {
+    setDone(false);
+    return () => {
+      attempt.current++;
+      window.clearTimeout(timer.current);
+    };
+  }, [text]);
   return (
     <Button
       type="text"
       aria-label="复制"
       onClick={async () => {
+        const id = ++attempt.current;
+        window.clearTimeout(timer.current);
+        setDone(false);
         try {
           await navigator.clipboard.writeText(text);
+          if (id !== attempt.current) return;
           setDone(true);
-          setTimeout(() => setDone(false), 1500);
+          timer.current = window.setTimeout(() => setDone(false), 1500);
         } catch {
-          message.info("请选择内容手动复制");
+          if (id === attempt.current) message.info("请选择内容手动复制");
         }
       }}
       icon={done ? <Check size={16} /> : <Copy size={16} />}
