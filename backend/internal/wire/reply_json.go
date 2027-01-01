@@ -193,6 +193,11 @@ func (r *Reply) messageBlock(i int, b block, stream bool, out Emit) error {
 				return errReply
 			}
 		} else {
+			// 普通 Messages 的 input 已随整条 JSON 解析为原始值，必须是对象。
+			// 即使因上限停止，也不能把缺失、null 或数组解释为流式参数残片。
+			if !bytes.HasPrefix(bytes.TrimSpace(b.Input), []byte("{")) {
+				return errReply
+			}
 			c.args.Write(b.Input)
 		}
 	case "thinking", "redacted_thinking":

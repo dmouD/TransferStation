@@ -112,7 +112,8 @@ type toolCall struct {
 	args                strings.Builder
 }
 
-// Reply 只在处理一条请求的协程内使用。Done 代表协议完整结束，只有 Usage 非空才可结算。
+// Reply 只在处理一条请求的协程内使用。Done 代表协议完整结束，Limited 表示上限或拒答，
+// 两者可以同时成立。只有 Usage 非空才提供结算依据，不能从结束原因推算用量。
 // 跨协议生成的编号仅用于本次输出和 SSE 事件关联，不能成为下一轮的上游响应引用。
 type Reply struct {
 	Done, Limited bool
@@ -195,20 +196,20 @@ func (r *Reply) tools() []*toolCall {
 	return result
 }
 
-// finish 仅由各协议确认终态后调用。校验结束原因与完整工具参数，缺少用量不伪造零费用。
+// finish 仅由各协议确认终态后调用。校验结束原因与可执行工具参数，缺少用量不伪造零费用。
 // 已收到真实终态后即使下游写入中断，网关仍可以按上游原始用量结算。
 func (r *Reply) finish() error {
 	if r.Done || r.upstreamID == "" || r.stop == "" {
 		return errReply
 	}
-	// 达到上限时，半截参数甚至空占位对象都不能被合成为可执行工具。跨协议只交付
-	// 已生成的文字、停止原因和可信用量。原生协议继续由原始停止原因表达截断。
+	// 上限和拒答可能截在参数串中间。仍须确认每个调用的编号及已授权名称，
+	// 但不能用参数能否执行来决定上游终态和用量是否可信。
 	limited := r.stop == "length" || r.stop == "content_filter"
 	for _, c := range r.calls {
 		if c.id == "" || c.name == "" {
 			return errReply
 		}
-		if limited && r.client != r.up {
+		if limited {
 			continue
 		}
 		if c.status == "incomplete" || c.status == "in_progress" || !validToolArguments(c.args.String()) {
@@ -220,9 +221,9 @@ func (r *Reply) finish() error {
 	switch r.stop {
 	case "length", "content_filter":
 		r.Limited = true
-		if r.client != r.up {
-			clear(r.calls)
-		}
+		// 原生响应保留真实分片和停止原因，不补全参数。清除内部调用，
+		// 确保跨协议输出不把残片或空占位对象合成为可执行工具。
+		clear(r.calls)
 	case "tool_calls":
 		if len(r.calls) == 0 {
 			return errReply

@@ -20,7 +20,7 @@ var customerQueries = map[string]string{
 	"ledger": "SELECT id,kind,amount,balance,held,reference,reason,created FROM wallet_transactions WHERE uid=$1 ORDER BY id DESC",
 	// 客户只能读取自己当时购买的零售快照。不要将当前报价、采购金额或汇率混入对客账单。
 	"requests": `SELECT r.id,r.model,r.endpoint,r.key_id,r.price_id,p.provider,r.multiplier,p.input AS price_input,p.cached AS price_cached,
- p.output AS price_output,b.amount AS reserved,r.state,r.status,r.input,r.cached,r.output,r.fee,r.elapsed,r.created,
+ p.output AS price_output,b.amount AS reserved,r.state,r.status,r.limited,r.input,r.cached,r.output,r.fee,r.elapsed,r.created,
  r.route_strategy,r.route_reason,r.route_switched
  FROM requests r JOIN model_prices p ON p.id=r.price_id JOIN billing_reservations b ON b.request_id=r.id WHERE r.uid=$1`,
 	"topups": "SELECT r.id,p.amount,r.redeemed FROM redemption_codes r JOIN payment_orders p USING(reference) WHERE r.uid=$1 ORDER BY redeemed DESC",

@@ -135,14 +135,15 @@ func (s *Server) reserve(ctx context.Context, k identity, id, model, path string
 	})
 }
 
-// outcome 只有明确拒绝才能直接释放。网络超时、响应截断与缺失计量默认进入待核。
+// outcome 区分已核实的协议终态、交付状态与计量。只有明确拒绝才能直接释放。
+// 正常截断按核实用量结算，未收到终态的断流、网络超时与缺失计量默认进入待核。
 type outcome struct {
 	status, elapsed    int
 	upstream, response string
 	meter              *usage
 	reject, expired    bool
 	publicModel        string // 启用别名映射时只重写协议中的模型字段，客户内容保持原样。
-	limited            bool   // 达到输出上限或内容过滤导致的正常截断，不归因于线路故障。
+	limited            bool   // 明确达到输出上限或触发内容过滤。用量另行校验，不从截断原因推测。
 }
 
 // finish 以请求行锁串行化直播结算、管理员核对与超时释放。已终结记录幂等返回，不再扣款。
@@ -184,7 +185,7 @@ func (s *Server) finishWithSignal(ctx context.Context, id string, o outcome, act
 			if actor != 0 {
 				return fail(409, "用量超过原请求上限，请重新核对")
 			}
-			o.meter, o.response, o.limited = nil, "", false
+			o.meter, o.response = nil, ""
 		}
 		if o.response != "" {
 			// 同一上游编号若出现第二个所有者，将归属置空，避免可疑响应被任何客户继续引用。
@@ -242,7 +243,12 @@ func (s *Server) finishWithSignal(ctx context.Context, id string, o outcome, act
 				}
 			}
 		}
-		_, err = tx.Exec(ctx, "UPDATE requests SET state=$2,status=COALESCE(NULLIF($3::int,0),status),elapsed=COALESCE(NULLIF($4::int,0),elapsed),upstream_id=COALESCE(NULLIF($5::text,''),upstream_id),input=$6,cached=$7,output=$8,fee=$9,cost=$10,route_ok=coalesce(route_ok,$11) WHERE id=$1", id, state, o.status, o.elapsed, o.upstream, in, cache, out, fee, knownCost, signal)
+		// 与钱包、密钥和日汇总在同一事务提交。人工核对和超时释放没有新的协议终态，
+		// 仅改变账务，不清除首次交付的状态、截断标记或技术信号。
+		_, err = tx.Exec(ctx, `UPDATE requests SET state=$2,status=COALESCE(NULLIF($3::int,0),status),
+ elapsed=COALESCE(NULLIF($4::int,0),elapsed),upstream_id=COALESCE(NULLIF($5::text,''),upstream_id),
+ input=$6,cached=$7,output=$8,fee=$9,cost=$10,route_ok=coalesce(route_ok,$11),limited=limited OR $12
+ WHERE id=$1`, id, state, o.status, o.elapsed, o.upstream, in, cache, out, fee, knownCost, signal, o.limited)
 		return err
 	})
 	return signal, err

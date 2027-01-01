@@ -82,15 +82,19 @@ func (r nativeResponse) accept(o *outcome, expected string) bool {
 	case "", "completed":
 		o.status = 200
 		o.response = r.ID
-	case "incomplete", "failed":
+	case "incomplete":
+		// 只承认协议明确的两种停止原因。保留截断事实，即使用量不可用也不得建立续聊绑定。
+		if r.Details.Reason == "max_output_tokens" || r.Details.Reason == "content_filter" {
+			o.status = 200
+			o.limited = true
+		}
+	case "failed":
 	default:
 		return false
 	}
 	// 原生与跨协议调用使用相同的总数、缓存及未定价用量规则，金额仍按预扣快照结算。
 	if m := wire.ResponsesTokens(r.Usage); m != nil {
 		o.meter = &usage{Input: m.Input, Cached: m.Cached, Output: m.Output}
-		o.limited = status == "incomplete" &&
-			(r.Details.Reason == "max_output_tokens" || r.Details.Reason == "content_filter")
 	}
 	return true
 }

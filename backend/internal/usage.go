@@ -19,7 +19,8 @@ func usageDays(c *gin.Context, fallback int) (int, error) {
 	return fallback, nil
 }
 
-// usageReport 只从固定分组中选择。HTTP 已开始不代表请求成功，完成数按网关解析的终态统计；
+// usageReport 只从固定分组中选择。HTTP 已开始不代表请求成功，完成和截断按网关确认的终态分列。
+// 处理中或待核属于独立的资金状态，可能与任一种已交付结果重叠。
 // 未结算用量不填零，消费按原始结算口径统计，退款另见钱包。求和转文本避免浏览器丢失整数精度。
 func (s *Server) usageReport(c *gin.Context) error {
 	days, err := usageDays(c, 7)
@@ -38,9 +39,10 @@ func (s *Server) usageReport(c *gin.Context) error {
 		return fail(400, "请选择模型、商家或密钥分组")
 	}
 	rows, err := s.rows(c, `SELECT `+columns+`, count(*) AS calls,
- count(*) FILTER(WHERE r.status=200) AS completed,
+ count(*) FILTER(WHERE r.status=200 AND NOT r.limited) AS completed,
+ count(*) FILTER(WHERE r.status=200 AND r.limited) AS limited,
  count(*) FILTER(WHERE r.state IN ('pending','review')) AS unresolved,
- round(avg(r.elapsed) FILTER(WHERE r.status=200))::bigint AS average_ms,
+ round(avg(r.elapsed) FILTER(WHERE r.status=200 AND NOT r.limited))::bigint AS average_ms,
  sum(r.input)::text AS input, sum(r.cached)::text AS cached, sum(r.output)::text AS output,
  sum(r.fee)::text AS fee
  FROM requests r JOIN api_keys k ON k.id=r.key_id AND k.uid=r.uid

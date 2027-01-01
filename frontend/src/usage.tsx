@@ -4,11 +4,13 @@ import { Button, Segmented } from "antd";
 import { ArrowRight } from "lucide-react";
 import { api, money } from "./api";
 
+/** 完成与截断是不同的输出结果，两者都可能因计量未能核实而计入 unresolved。 */
 interface Usage {
   label: string;
   value: string;
   calls: number;
   completed: number;
+  limited: number;
   unresolved: number;
   average_ms: number | null;
   input: string | null;
@@ -139,6 +141,9 @@ export function UsageReport({ revision }: { revision: number }) {
                     </td>
                     <td data-label="已完成 / 请求">
                       {item.completed} / {item.calls}
+                      {item.limited > 0 && (
+                        <div className="muted">已截断 {item.limited} 次</div>
+                      )}
                     </td>
                     <td data-label="平均耗时">
                       {item.average_ms === null ? "—" : item.average_ms + " ms"}
@@ -168,7 +173,8 @@ export function UsageReport({ revision }: { revision: number }) {
         </>
       )}
       <p className="note">
-        按上海自然日、请求发起时间统计。平均耗时只包含完整响应。Token
+        按上海自然日、请求发起时间统计。已完成和平均耗时只统计完整响应。
+        达到输出上限或触发内容过滤时单列为已截断。两种结果都可能待核。 Token
         和消费取自已结算记录，退款另见账单中心。
       </p>
     </section>

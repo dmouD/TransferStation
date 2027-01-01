@@ -13,10 +13,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// TestUpgradeKeyModels 覆盖空库、002、003、商家比价的 004、独立调度的 006 和多协议 007。重启不能重置
+// TestUpgradeKeyModels 覆盖空库、002、003、商家比价的 004、独立调度的 006、多协议 007 和商家自助的 010。重启不能重置
 // 旧密钥权限、在途冻结与前序响应归属，也不能把授权自动导入独立线路表。
 func TestUpgradeKeyModels(t *testing.T) {
-	for _, version := range []string{"empty", "002", "003", "004", "006", "007"} {
+	for _, version := range []string{"empty", "002", "003", "004", "006", "007", "010"} {
 		t.Run(version, func(t *testing.T) { upgradeExisting(t, version) })
 	}
 }
@@ -73,7 +73,7 @@ func upgradeExisting(t *testing.T, version string) {
  NOT EXISTS(SELECT FROM merchant_applications) AND NOT EXISTS(SELECT FROM merchant_proposals)
  AND NOT EXISTS(SELECT FROM merchant_procurement) AND NOT EXISTS(SELECT FROM price_alert_settings)
  AND NOT EXISTS(SELECT FROM price_alert_events) AND NOT EXISTS(SELECT FROM price_alert_inbox)`)
-		if version == "006" || version == "007" {
+		if version != "empty" && version >= "006" {
 			check("模拟密文不变，历史线路与请求保持原协议", `SELECT
  (SELECT count(*)=1 FROM upstream_routes) AND EXISTS(SELECT FROM upstream_routes
  WHERE id='primary' AND protocol='responses' AND active AND compact AND generation=2 AND revision=3
@@ -109,6 +109,9 @@ func upgradeExisting(t *testing.T, version string) {
 	}
 	if version >= "007" {
 		before = append(before, "007_protocols.sql")
+	}
+	if version >= "010" {
+		before = append(before, "008_merchant_access.sql", "009_merchant_listings.sql", "010_price_alerts.sql")
 	}
 	for _, v := range before {
 		data, err := files.ReadFile(v)
@@ -169,10 +172,20 @@ func upgradeExisting(t *testing.T, version string) {
 		exec(`UPDATE requests SET upstream_protocol='messages',endpoint='/v1/chat/completions' WHERE id='inflight';
  UPDATE billing_reservations SET output_limit=100 WHERE request_id='inflight'`)
 	}
+	inflightState := "pending"
+	if version == "010" {
+		// 旧版缺少明确的截断证据。迁移不能重分类历史 502，待核资金也不能被释放。
+		inflightState = "review"
+		exec("UPDATE requests SET status=502,state='review' WHERE id='inflight'")
+	}
 	// 初次升级不替客户开启新策略，随后保存的显式设置也不能因服务重启丢失。
 	routing := "{}"
 	for pass := range 2 {
 		migrate()
+		check("未从旧状态码推断截断", "SELECT NOT EXISTS(SELECT FROM requests WHERE limited IS DISTINCT FROM false)")
+		if version == "010" {
+			check("旧版异常仍保留待核及原状态", "SELECT status=502 AND state='review' FROM requests WHERE id='inflight'")
+		}
 		check("标准密钥、模型范围、旧价预留和原会话", `SELECT allowed_models=$1 AND id=1 AND uid=1 AND active AND NOT deleted
   AND NOT market AND quota=1000 AND spent=100 AND held=50 AND digest='fake' AND routing='{}' AND routing_revision=0
   AND EXISTS(SELECT FROM requests r JOIN billing_reservations b ON b.request_id=r.id
@@ -195,7 +208,7 @@ func upgradeExisting(t *testing.T, version string) {
  AND EXISTS(SELECT FROM sellable_offers WHERE provider='north' AND id=3 AND input=40000)
  AND EXISTS(SELECT FROM requests WHERE id='paid' AND state='settled' AND price_id=2 AND fee=45 AND status=200 AND elapsed=111)
  AND EXISTS(SELECT FROM requests r JOIN billing_reservations b ON b.request_id=r.id JOIN model_prices p ON p.id=r.price_id
- WHERE r.id='inflight' AND r.uid=1 AND r.key_id=2 AND r.state='pending' AND b.amount=75 AND p.provider='north' AND p.id=2 AND p.input=30000)`)
+ WHERE r.id='inflight' AND r.uid=1 AND r.key_id=2 AND r.state=$1 AND b.amount=75 AND p.provider='north' AND p.id=2 AND p.input=30000)`, inflightState)
 		} else {
 			check("原标准客户未新增订阅或报价", "SELECT NOT EXISTS(SELECT FROM sellable_offers) AND NOT EXISTS(SELECT FROM provider_subscriptions)")
 		}
